@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Instala el selector de curva de potencia (CurvePicker) en TotalFix.
+- Compila CurvePicker.java (javac + d8 + baksmali) e instala
+  CurvePicker.smali + CurvePicker$1.smali (OnClickListener del boton)
+  + CurvePicker$2.smali (OnClickListener del dialogo) en
+  dec_totalfix/smali_classes5/com/mod/.
+- Parchea CarForm.smali (buildSizeSelector): agrega el boton
+  "curva: <nombre>" despues del spinner de traccion.
+- Parchea CarCreator.smali:
+  (a) guarda la base (cars.bin) con CurvePicker.setBase justo antes
+      de CarBuilder.build (la base es el primer registro del rango
+      del build; despues del build ya no esta en ningun registro);
+  (b) aplica la curva elegida justo despues de CarBuilder.build (y
+      despues de TractionPicker.applyTraction si esta), con una
+      llamada a CurvePicker.applyCurve(record, hp).
+La curva se copia de la plantilla en build() y se escala a los hp
+nuevos; si la plantilla revoluciona lento (ej. MC12 Corsa) la curva
+base queda floja abajo. El selector deja elegir de que auto se toma
+la curva. Sin opcion "Automatica": siempre un auto concreto; por
+defecto la curva es la de la plantilla.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_curvepicker.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, glob, shutil, subprocess, re
+
+def run(cmd, name):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"ERROR en {name}:")
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+# ---------- parseo del invoke del build ----------
+
+def _reg_num(r):
+    m = re.match(r'([vp])(\d+)$', r.strip())
+    return (m.group(1), int(m.group(2))) if m else (None, None)
+
+def parse_regs(line):
+    """Lista de registros de un invoke: {v1 .. v17} o {v1, v2, v3}."""
+    m = re.search(r'\{([^}]+)\}', line)
+    if not m:
+        return None
+    inner = m.group(1).strip()
+    if '..' in inner:
+        a, b = inner.split('..')
+        la, na = _reg_num(a)
+        lb, nb = _reg_num(b)
+        if la is None or lb is None or la != lb:
+            return None
+        return ["%s%d" % (la, i) for i in range(na, nb + 1)]
+    return [r.strip() for r in inner.split(',') if r.strip()]
+
+def hp_param_index(desc):
+    """Indice (en registros) del primer parametro F (hp) del descriptor
+    de build, o None si no hay F. D y J cuentan doble."""
+    regs = 0
+    i = 0
+    n = len(desc)
+    while i < n:
+        c = desc[i]
+        if c == '[':
+            i += 1
+            if i < n and desc[i] == 'L':
+                j = desc.find(';', i)
+                i = n if j < 0 else j + 1
+            else:
+                i += 1
+            regs += 1
+        elif c == 'L':
+            j = desc.find(';', i)
+            i = n if j < 0 else j + 1
+            regs += 1
+        elif c == 'D' or c == 'J':
+            regs += 2
+            i += 1
+        elif c == 'F':
+            return regs
+        else:
+            regs += 1
+            i += 1
+    return None
+
+def parse_build(lineas):
+    """Busca el invoke a CarBuilder.build y devuelve
+    (idx, base_reg, hp_reg)."""
+    for i, ln in enumerate(lineas):
+        if "CarBuilder;->build(" in ln:
+            regs = parse_regs(ln)
+            if not regs:
+                print("ERROR: no se pudieron parsear los registros del build")
+                sys.exit(1)
+            m = re.search(r'build\(([^)]*)\)', ln)
+            if not m:
+                print("ERROR: no se pudo parsear el descriptor del build")
+                sys.exit(1)
+            hpi = hp_param_index(m.group(1))
+            if hpi is None or hpi >= len(regs):
+                print("ERROR: no se encontro el parametro hp (F) en el build")
+                sys.exit(1)
+            return i, regs[0], regs[hpi]
+    print("ERROR: no se encontro CarBuilder.build en CarCreator.smali")
+    sys.exit(1)
+
+# ---------- compilar ----------
+
+print("== Compilar CurvePicker.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+os.makedirs("java/stub/com/mod", exist_ok=True)
+shutil.copy2("trabajo/CurvePicker.java", "java/src/com/mod/CurvePicker.java")
+# Stub de CarBuilder SOLO para compilar (no se instala).
+# El Rec real trae los campos del parseo (name, end, mO, m, cO, fO...).
+stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+with open(stub_cb, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarBuilder {\n"
+            "    public static class Rec {\n"
+            "        public int st;\n"
+            "        public int descEnd;\n"
+            "        public int nO;\n"
+            "        public int n;\n"
+            "        public int gO;\n"
+            "        public int mO;\n"
+            "        public int m;\n"
+            "        public int cO;\n"
+            "        public int fO;\n"
+            "        public int logoO;\n"
+            "        public int logoEnd;\n"
+            "        public int sO;\n"
+            "        public int end;\n"
+            "        public String name;\n"
+            "    }\n"
+            "    public static Rec rec(byte[] b, int off) { return null; }\n"
+            "}\n")
+# Stub de TemplatePicker SOLO para compilar (no se instala): CurvePicker
+# solo lee TemplatePicker.manualTemplate para la etiqueta del boton.
+stub_tp = os.path.join("java/stub/com/mod", "TemplatePicker.java")
+with open(stub_tp, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class TemplatePicker {\n"
+            "    public static String manualTemplate;\n"
+            "}\n")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/CurvePicker.java", stub_cb, stub_tp], "javac")
+clases = sorted(glob.glob("java/out/com/mod/CurvePicker*.class"))
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+
+print("== Instalar CurvePicker.smali (+ internas) ==")
+dest = "dec_totalfix/smali_classes5/com/mod"
+for sm in sorted(glob.glob("java/smali/com/mod/CurvePicker*.smali")):
+    nombre = os.path.basename(sm)
+    dst = os.path.join(dest, nombre)
+    if os.path.exists(dst):
+        bak = dst + ".antes_curvepicker"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+    shutil.copy2(sm, dst)
+    print("  OK [", nombre, "]")
+
+# ---------- parchear CarForm.smali ----------
+
+print("== Parchear CarForm.smali (buildSizeSelector) ==")
+cf = os.path.join(dest, "CarForm.smali")
+src = open(cf, encoding="utf-8").read()
+if "CurvePicker;->addButton" in src:
+    print("  (ya estaba parcheado)")
+else:
+    lineas = src.split("\n")
+    ancla = None
+    regs_btn = None
+    for i, ln in enumerate(lineas):
+        if "TractionPicker;->addSpinner" in ln:
+            regs = parse_regs(ln)
+            if regs and len(regs) >= 2:
+                # addSpinner(LinearLayout, Activity): regs[0]=layout,
+                # regs[1]=Activity. addButton(Activity, LinearLayout)
+                # los usa al reves.
+                ancla = i
+                regs_btn = [regs[1], regs[0]]
+            break
+    if ancla is None:
+        for i, ln in enumerate(lineas):
+            if "TemplatePicker;->addButton" in ln:
+                regs = parse_regs(ln)
+                if regs and len(regs) >= 2:
+                    # addButton tiene la misma firma que
+                    # TemplatePicker.addButton: mismos registros.
+                    ancla = i
+                    regs_btn = [regs[0], regs[1]]
+                break
+    if ancla is None or regs_btn is None:
+        print("ERROR: no se encontro ni TractionPicker.addSpinner ni TemplatePicker.addButton en CarForm.smali")
+        sys.exit(1)
+    bak = cf + ".antes_curvepicker"
+    if not os.path.exists(bak):
+        shutil.copy2(cf, bak)
+    nuevo = (lineas[ancla] + "\n"
+             "\n"
+             "    # --- selector de curva (CurvePicker) ---\n"
+             "    invoke-static {" + regs_btn[0] + ", " + regs_btn[1] + "}, Lcom/mod/CurvePicker;->addButton(Landroid/app/Activity;Landroid/widget/LinearLayout;)V")
+    lineas[ancla] = nuevo
+    open(cf, "w", encoding="utf-8").write("\n".join(lineas))
+    print("  OK: CurvePicker.addButton agregado tras el selector de traccion")
+
+# ---------- parchear CarCreator.smali ----------
+
+print("== Parchear CarCreator.smali (tras CarBuilder.build) ==")
+cc = os.path.join(dest, "CarCreator.smali")
+src = open(cc, encoding="utf-8").read()
+lineas = src.split("\n")
+bidx, base_reg, hp_reg = parse_build(lineas)
+print(f"  build: base={base_reg} hp={hp_reg}")
+
+# (a) setBase justo antes del build.
+cambio = False
+if "CurvePicker;->setBase" in src:
+    print("  (setBase ya estaba)")
+else:
+    bak = cc + ".antes_curvepicker"
+    if not os.path.exists(bak):
+        shutil.copy2(cc, bak)
+    nuevo = ("    # --- curva: guardar la base (cars.bin) para CurvePicker ---\n"
+             "    invoke-static {" + base_reg + "}, Lcom/mod/CurvePicker;->setBase([B)V\n"
+             "\n" + lineas[bidx])
+    lineas[bidx] = nuevo
+    cambio = True
+    print(f"  OK: CurvePicker.setBase agregado antes del build (base={base_reg})")
+
+# (b) applyCurve tras el build (tras applyTraction si esta).
+if "CurvePicker;->applyCurve" in "\n".join(lineas):
+    print("  (applyCurve ya estaba)")
+else:
+    # Punto de insercion: el move-result-object que sigue a
+    # applyTraction si esta instalado, si no el que sigue al build.
+    start = None
+    for i, ln in enumerate(lineas):
+        if "TractionPicker;->applyTraction" in ln:
+            start = i
+            break
+    if start is None:
+        for i, ln in enumerate(lineas):
+            if "CarBuilder;->build(" in ln:
+                start = i
+                break
+    if start is None:
+        print("ERROR: no se encontro el build ni applyTraction")
+        sys.exit(1)
+    j = start + 1
+    while j < len(lineas) and "move-result-object" not in lineas[j]:
+        j += 1
+    if j >= len(lineas):
+        print("ERROR: no se encontro move-result-object tras el build")
+        sys.exit(1)
+    m = re.search(r'move-result-object\s+(\S+)', lineas[j])
+    if not m:
+        print("ERROR: no se pudo parsear el move-result-object")
+        sys.exit(1)
+    rec_reg = m.group(1)
+    bak = cc + ".antes_curvepicker"
+    if not os.path.exists(bak):
+        shutil.copy2(cc, bak)
+    parche = (lineas[j] + "\n"
+              "\n"
+              "    # --- curva elegida en el formulario (CurvePicker) ---\n"
+              "    invoke-static {" + rec_reg + ", " + hp_reg + "}, Lcom/mod/CurvePicker;->applyCurve([BF)[B\n"
+              "\n"
+              "    move-result-object " + rec_reg)
+    lineas[j] = parche
+    cambio = True
+    print(f"  OK: CurvePicker.applyCurve agregado (registro={rec_reg} hp={hp_reg})")
+
+if cambio:
+    open(cc, "w", encoding="utf-8").write("\n".join(lineas))
+
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("El formulario tendra el boton 'curva: <nombre>' despues del selector")
+print("de traccion. Por defecto usa la curva de la plantilla; al picarlo")
+print("se elige de que auto concreto se toma la curva (sin Automatica).")

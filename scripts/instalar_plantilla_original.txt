@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX: Plantilla (pos 0) vuelve a comportarse como la TotalFix ORIGINAL
+(Seguir tipo): no toca el lienzo.
+
+PROBLEMA (hallazgo de Melissa, 5 dic 06:15):
+  En la TotalFix ORIGINAL (sin sistema de tamanos), el Jetta con el mismo
+  PNG y los mismos valores (plantilla auto = Mazda RX8):
+    (1) el nitro SI cae donde lo pones, y
+    (2) el Jetta sale MAS GRANDE.
+  En la ACTUAL (con el sistema de tamanos):
+    (1) el nitro NO cae donde lo pones, y
+    (2) el Jetta sale MAS CHIQUITO.
+  "Algo se rompio cuando creamos el sistema de tamanos."
+
+CAUSA RAIZ (verificada en el codigo):
+  1) ORDEN: el nitro se pone en la VISTA PREVIA del WheelPicker, que se
+     compone con CarImages.create() SIN applySize (lienzo por defecto
+     400x162 + carScale, el original). El lienzo se elige DESPUES, en el
+     formulario/comparador, y applySize() lo aplica SOLO al crear el auto
+     final. La vista previa y el final usan composiciones DISTINTAS.
+  2) POS 0 (Plantilla, patch_lienzo_plantilla.txt): lee el _Detail.png de
+     la plantilla (graphics/cars/<plantilla>_Detail.png), pone su tamano
+     en customW/customH Y pone resizeContent=TRUE. Eso cambia la escala
+     de composeCar: en vez de carScale (distancia entre ruedas, como el
+     original), usa SOLO el ajuste por caja de contenido sobre un lienzo
+     virtual mas chico (el del RX8). El auto sale mas chico y la flama,
+     puesta sobre la vista previa (400x162 + carScale), cae en otro lado
+     en el _Detail.png final.
+  3) El NitroView en si NO es el culpable: trabaja en coordenadas del
+     bitmap (flameL = nitroX - 0.65, flameT = nitroY - 5.5) y el bbox
+     solo afecta el encuadre de pantalla, no las coordenadas. El ancla
+     ya es el de carrera (verificado 6 dic 04:43).
+
+FIX (minimo): en CarForm.applySize(), la rama pos 0 (Plantilla) ya NO
+  lee el _Detail.png de la plantilla ni pone resizeContent=TRUE. Pone
+  resizeContent=FALSE y salta a :cond_done, exactamente como pos 1
+  (Seguir tipo). Asi la composicion vuelve a ser la original
+  (400x162 + carScale): la vista previa y el final coinciden (nitro
+  correcto) y el Jetta sale del tamano original (mas grande).
+  Los presets (Elise/Golf/Firestarter/Camion/Personalizado) NO se
+  tocan: siguen disponibles para quien los elija a mano.
+  El codigo viejo de pos 0 queda en el archivo pero inalcanzable
+  (codigo muerto); el .catch y sus etiquetas se conservan para que
+  el smali siga ensamblando.
+
+Archivos que toca (en dec_totalfix/):
+  smali_classes5/com/mod/CarForm.smali   (rama pos 0 de applySize)
+Respaldo: CarForm.smali.antes_plantilla_original (no se sobrescribe).
+Idempotente (marca: plantilla_original). Aborto limpio si no se hallan
+las anclas (no escribe nada).
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_plantilla_original.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego (Jetta, mismo PNG y valores, lienzo en Plantilla):
+  - el nitro cae en el escape en carrera (tocar el escape en la vista
+    previa y que caiga ahi en carrera, sin corregir a mano).
+  - el Jetta sale del tamano original (como el RX8 / mas grande que ahora).
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+CF = os.path.join(BASE, "CarForm.smali")
+MARK = "plantilla_original"
+BAK = CF + ".antes_plantilla_original"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+print("== Fix: Plantilla (pos 0) = original (Seguir tipo) ==")
+if not os.path.exists(CF):
+    print("ERROR: no esta", CF)
+    sys.exit(1)
+
+s = read(CF)
+a = s.find(".method public static applySize()V")
+if a < 0:
+    print("ERROR: no se hallo applySize() en CarForm.smali")
+    print("  (la build no es la esperada; no se cambio nada)")
+    sys.exit(1)
+b = s.find(".end method", a)
+if b < 0:
+    print("ERROR: no se hallo el fin de applySize()")
+    sys.exit(1)
+body = s[a:b]
+
+if MARK in body:
+    print("  ya esta aplicado (marca %s en applySize), no se cambia nada" % MARK)
+    print("LISTO (sin cambios).")
+    sys.exit(0)
+
+# Ancla: la primera lectura de la plantilla/referencia dentro de applySize.
+# Tras instalar_lienzo_referencia_todos.txt es cmpRef (con fallback a
+# cmpTemplate); en la version anterior solo cmpTemplate. Ambas aparecen
+# una sola vez dentro de applySize (la rama pos 0).
+ANCHORS = [
+    "    sget-object v1, Lcom/mod/SizeCompare;->cmpRef:Ljava/lang/String;",
+    "    sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;",
+]
+anchor = None
+for cand in ANCHORS:
+    if cand in body:
+        anchor = cand
+        break
+if anchor is None:
+    print("ERROR: no se hallo la lectura de cmpRef/cmpTemplate en applySize()")
+    print("  (la build no es la esperada; no se cambio nada)")
+    sys.exit(1)
+if body.count(anchor) != 1:
+    print("ERROR: el ancla aparece %d veces en applySize() (se esperaba 1)" % body.count(anchor))
+    print("  (la build no es la esperada; no se cambio nada)")
+    sys.exit(1)
+
+# Respaldo (no se sobrescribe)
+if not os.path.exists(BAK):
+    shutil.copy2(CF, BAK)
+    print("  respaldo:", BAK)
+else:
+    print("  respaldo ya existe:", BAK)
+
+NEW = """    # --- plantilla_original: pos 0 (Plantilla) = original (Seguir tipo) ---
+    # La vista previa se compone con 400x162 + carScale (sin applySize);
+    # si el final usa otro lienzo, la flama cae en otro lado y el auto
+    # cambia de tamano. Por eso pos 0 ya NO lee el _Detail.png de la
+    # plantilla ni pone resizeContent=TRUE: deja customW/H en 0 y
+    # resizeContent=FALSE, como la TotalFix original. El codigo viejo
+    # de pos 0 queda abajo inalcanzable (no se borra).
+    const/4 v1, 0x0
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    goto :cond_done
+
+""" + anchor
+s = s[:a] + body.replace(anchor, NEW, 1) + s[b:]
+write(CF, s)
+
+# Verificacion
+s2 = read(CF)
+a2 = s2.find(".method public static applySize()V")
+b2 = s2.find(".end method", a2)
+body2 = s2[a2:b2]
+ok = (
+    MARK in body2
+    and body2.count("goto :cond_done") >= 1
+    and "sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z" in body2
+    and anchor in body2  # el codigo viejo sigue ahi (inalcanzable)
+)
+if not ok:
+    print("ERROR: la verificacion de applySize fallo tras parchear")
+    print("  Restaura el respaldo:", BAK)
+    sys.exit(1)
+print("  OK [applySize pos 0: Plantilla = original]")
+print("LISTO. Marca:", MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego (Jetta, mismo PNG y valores, lienzo en Plantilla):")
+print("  - el nitro cae en el escape en carrera.")
+print("  - el Jetta sale del tamano original (como el RX8 / mas grande que ahora).")

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR GTI + MONTE CARLO — los 2 creados pasan a base (2 dic).
+Bakea los 2 autos generados actuales (Golf_GTI_24 y MonteCarlo_SS_MX)
+de cars_extra.bin a dec_totalfix/assets/cars.bin (112 -> 114) y copia
+sus 8 imagenes a dec_totalfix/assets/graphics/cars/.
+Despues limpia los creados del telefono (cars_extra.bin vacio + borra
+sus 8 imagenes de /sdcard/addcars/assets/) para que no se dupliquen
+por el mismo nombre interno. dealer_gears.txt SE CONSERVA (ahi viven
+las marchas y las mejoras por nombre; RaceView las sigue aplicando).
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (no el GTI
+ni el Monte Carlo) y cierra el juego, para no dejar la seleccion
+apuntando a un creado que ya no estara en cars_extra.bin.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_gti_montecarlo.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_gti_mc")
+EXTRA_TMP = "/tmp/cars_extra_hornear.bin"
+
+NOMBRES = ["MonteCarlo_SS_MX", "Golf_GTI_24"]
+IMGS = []
+for n in NOMBRES:
+    IMGS += [f"{n}.png", f"{n}_Detail.png", f"{n}_Disk.png", f"{n}_Disk_b.png"]
+
+def adb(*args):
+    r = subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    return r
+
+print("== Hornear GTI + Monte Carlo ==")
+# 1) respaldo de cars.bin
+bak = CARSBIN + ".antes_hornear_gti_mc"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+
+# 2) bajar cars_extra.bin del telefono
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra = struct.unpack_from('<i', d_extra, 0)[0]
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados")
+if n_extra != 2:
+    print("ERROR: se esperaban 2 creados, hay", n_extra, "- no horneo nada"); sys.exit(1)
+
+# 3) verificar que los 2 registros son los esperados y miden lo que dice el archivo
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+o = 4
+nombres = []
+for i in range(n_extra):
+    name, o = utf(d_extra, o)
+    nombres.append(name)
+    _, o = utf(d_extra, o)
+    o += 40
+    ng = struct.unpack_from('<i', d_extra, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d_extra, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d_extra, o)
+    _, o = utf(d_extra, o)
+    _, o = utf(d_extra, o)
+    o += 20
+    _, o = utf(d_extra, o)
+    _, o = utf(d_extra, o)
+    o += 8 + 28 + 1 + 4
+if o != len(d_extra):
+    print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d_extra)}"); sys.exit(1)
+if sorted(nombres) != sorted(NOMBRES):
+    print("ERROR: los creados no son los esperados:", nombres); sys.exit(1)
+print("Registros verificados:", nombres)
+
+# 4) respaldo del telefono (cars_extra.bin + imagenes) en trabajo/
+os.makedirs(RESPALDO, exist_ok=True)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+print("Respaldo telefono en:", RESPALDO)
+
+# 5) bajar las 8 imagenes y copiarlas a dec_totalfix
+for img in IMGS:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+# 6) hornear: anexar los registros a cars.bin y subir el conteo 112 -> 114
+d_base = open(CARSBIN, "rb").read()
+count_base = struct.unpack_from('<i', d_base, 8)[0]
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+nuevo = d_base + d_extra[4:]
+nuevo = nuevo[:8] + struct.pack('<i', count_base + n_extra) + nuevo[12:]
+open(CARSBIN, "wb").write(nuevo)
+print(f"HORNEADO: cars.bin ahora tiene {count_base + n_extra} autos ({len(nuevo)} B)")
+print(f"  indices nuevos: {count_base} = {nombres[0]}, {count_base+1} = {nombres[1]}")
+
+# 7) limpiar los creados del telefono (para no duplicar)
+open("/tmp/cars_extra_vacio.bin", "wb").write(struct.pack('<i', 0))
+r = adb("push", "/tmp/cars_extra_vacio.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo vaciar cars_extra.bin en el telefono"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print("Telefono limpio: cars_extra.bin vacio (0 creados) y sus 8 imagenes borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Despues: abre el editor web (editor_nitro_totalfix.html) — el GTI y el Monte Carlo ya salen en la lista base.")

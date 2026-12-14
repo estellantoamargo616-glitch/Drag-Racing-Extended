@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR MEJORAS SLOTS — diagnóstico (2 dic).
+Mapea el sistema de mejoras original para replicarlo en generados:
+1) Qué slots tiene carUpgrades (nombres y qué índice es cada uno).
+2) Cómo sube la potencia al instalar una mejora (qué método recalcula).
+3) Cómo instala el garage una mejora (GarageUpgradeController).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_mejoras_slots.txt
+"""
+import os, re, glob
+
+BASE = "dec_totalfix/smali_classes2"
+
+def mostrar(archivo, patron, antes=250, despues=600, titulo=""):
+    if not os.path.exists(archivo):
+        print("NO EXISTE:", archivo); return
+    with open(archivo, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    print("\n=== %s ===" % titulo)
+    n = 0
+    for m in re.finditer(patron, txt):
+        ini = txt.rfind("\n", 0, max(0, m.start() - antes)) + 1
+        fin = txt.find("\n", m.end() + despues)
+        if fin < 0: fin = len(txt)
+        print("---", archivo)
+        print(txt[ini:fin][:1200])
+        print()
+        n += 1
+        if n >= 6:
+            print("  (... más, cortado ...)")
+            break
+
+# 1) Nombres de los slots (TuningView slotNames / GarageUpgradeController)
+mostrar(BASE + "/com/creativemobile/engine/view/TuningView.smali",
+        r"slotNames",
+        antes=100, despues=700, titulo="1) TuningView slotNames")
+
+# 2) carUpgrades: tamaño y uso (Car.smali)
+mostrar(BASE + "/com/creativemobile/engine/game/Car.smali",
+        r"carUpgrades",
+        antes=150, despues=400, titulo="2) Car carUpgrades (primeras menciones)")
+
+# 3) Método que aplica mejoras y recalcula potencia (Car: upgrade / applyUpgrades)
+mostrar(BASE + "/com/creativemobile/engine/game/Car.smali",
+        r"\.method public upgrade\(I\)V|\.method.*[Aa]pplyUpgrade",
+        antes=0, despues=1200, titulo="3) Car.upgrade / applyUpgrades")
+
+# 4) GarageUpgradeController: cómo instala (INSTALAR)
+cands = glob.glob(BASE + "/**/GarageUpgradeController*.smali", recursive=True)
+print("\n=== 4) GarageUpgradeController archivos ===")
+for c in cands:
+    print(" -", c)
+for c in cands:
+    mostrar(c, r"upgrade\(I\)|install|INSTALAR", antes=200, despues=500,
+            titulo="4) GarageUpgradeController instalar")

@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR RACEVIEW INIT — diagnóstico (2 dic).
+Cómo la carrera real arma el auto héroe (para ponerle las mejoras).
+Busca en RaceView.init: de dónde sale el CarSetting / Car del héroe.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_raceview_init.txt
+"""
+import os, re
+
+RV = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/race/RaceView.smali"
+with open(RV, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+# El método init es largo; buscar las líneas que crean el CarSetting del héroe
+print("=== RaceView.init: creación del CarSetting del héroe ===")
+for m in re.finditer(r"new-instance v\d+, Lcom/creativemobile/engine/game/CarSetting;", txt):
+    ini = txt.rfind("\n", 0, max(0, m.start() - 1200)) + 1
+    fin = txt.find("\n", m.end() + 900)
+    if fin < 0: fin = len(txt)
+    print(txt[ini:fin][:2000])
+    print("-----")
+    # solo las 3 primeras
+    if txt[:m.start()].count("new-instance v") > 3:
+        break
+
+print("\n=== RaceView.init: getSelectedCar / getPlayerCar / getHeroCar ===")
+for m in re.finditer(r"getSelectedCar|getPlayerCar\(I\)|getHeroCar\(\)|setHeroCar", txt):
+    ini = txt.rfind("\n", 0, max(0, m.start() - 400)) + 1
+    fin = txt.find("\n", m.end() + 200)
+    print(txt[ini:fin][:700])
+    print("-----")

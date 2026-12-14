@@ -1,0 +1,1752 @@
+#!/usr/bin/env python3
+# instalar_careditor_estirar.txt
+#
+# MODO ESTIRAR del editor post-creacion: escala NO uniforme
+# (sx, sy) para estirar/achatar el auto a lo largo (X) y a lo
+# alto (Y). La usuaria (Melissa, 10 dic) lo pidio como "la pieza
+# que falta en el editor de tamanos" y confirmo el diseno
+# ("es correcto, me leiste la mente").
+#
+# Diseno confirmado:
+#  - Boton ESTIRAR en la barra, mutuamente excluyente con NITRO,
+#    RUEDA F y RUEDAS (mismo patron que los modos existentes).
+#  - En modo ESTIRAR, arrastrar con 1 dedo: el desplazamiento
+#    horizontal cambia sx (largo) y el vertical cambia sy (alto).
+#    Derecha = mas largo, izquierda = mas corto; abajo = mas
+#    alto, arriba = mas chato. Factor multiplicativo por cada
+#    300 px de arrastre (igual que RUEDAS): el arrastre es
+#    relativo (delta desde el ultimo evento) y acumulativo con
+#    lo ya ajustado. Clamp por eje 0.2-3.0 (igual que la escala
+#    uniforme del pellizco).
+#  - Lectura en vivo con sx y sy ("largo x1.20 alto x0.90") en el
+#    mismo readout donde hoy se muestra escala/dx/dy.
+#  - GUARDAR aplica la transformacion no uniforme: remuestrea el
+#    _Detail.png con (sxT, syT) = (s*sx, s*sy) usando el
+#    remuestreador Lanczos-3 existente (remuestrearLanczos, con
+#    sobrecarga nueva de dos factores); transforma el fx (coords
+#    X x sxT, coords Y x syT); wheelD SIN CAMBIO (las ruedas se
+#    quedan redondas, solo se mueven sus centros); el nitro se
+#    mueve con el cuerpo (X x sxT, Y x syT). La transformacion se
+#    compone con la escala uniforme s del pellizco y la
+#    traslacion dx/dy ya existentes: factores totales
+#    sxT = s*sx, syT = s*sy sobre el PNG original.
+#  - "Sin cambios" tiene en cuenta sx/sy (si sx=sy=1 y no hay
+#    otro cambio, reporta sin cambios).
+#  - El crecimiento de lienzo si el bbox transformado no cabe
+#    funciona por eje (comportamiento existente, ahora con bbox
+#    no uniforme). reSellarBorde sigue corriendo despues del
+#    remuestreo (con sobrecarga nueva de dos factores).
+#  - No se toca NITRO / RUEDA F / RUEDAS / fix3 / fase 6: las
+#    versiones de un solo factor de remuestrearLanczos,
+#    lanczosResample, reSellarBorde y reSellarPixel ahora
+#    DELEGAN a las nuevas versiones de dos factores con sx=sy=s
+#    (mismo resultado que fix3, byte a byte en la matematica).
+#
+# Cambios:
+#  - CarEditorView.java: campos modoEstirar/editSx/editSy;
+#    setModoEstirar/isModoEstirar/getEditSx/getEditSy; los tres
+#    setters existentes tambien apagan modoEstirar; restaurar()
+#    resetea sx/sy y el modo; aLienzoX/Y y aPantallaX/Y usan la
+#    escala efectiva por eje (editS*editSx, editS*editSy);
+#    clampTxTy usa el centro del bbox por eje; ACTION_DOWN
+#    agarra en modo ESTIRAR (sin hit-test); ACTION_MOVE estira
+#    (horizontal = largo, vertical = alto); onDraw dibuja el
+#    bitmap con (esx, esy) y deja REDONDOS los discos, la flama
+#    y los circulos de llanta (es uniforme); readout con largo/
+#    alto en vivo.
+#  - CarEditor.java: boton estirarB + listener ESTIRAR ($10,
+#    despues del de RUEDAS para no renumerar las $1-$9); los
+#    otros tres listeners y GUARDAR/RESTAURAR resetean su texto;
+#    guardar() lee sx/sy, totales sxT/syT, "Sin cambios" con
+#    sx/sy, bbox/fx/nitro/validacion por eje, wheelD con s
+#    (sin cambio), PNG con remuestrearLanczos(sxT, syT) y
+#    reSellarBorde(sxT, syT); sobrecargas (sx, sy) de
+#    remuestrearLanczos, lanczosResample, reSellarBorde y
+#    reSellarPixel (las de un factor delegan).
+#
+# Base esperada: fix3 (remuestrearLanczos, lanczosResample,
+# reSellarBorde, sin setFilterBitmap) en trabajo/CarEditor.java
+# y Fase 6 en trabajo/CarEditorView.java. Idempotente: si ya
+# esta aplicado, lo dice y no hace nada. Si el .smali instalado
+# no trae el cambio (el Java ya estaba parcheado pero la
+# instalacion fallo), se recompila e instala. Respaldos
+# .antes_estirar (no se sobrescriben). Aborto limpio si las
+# anclas no cuadran (no se cambia nada).
+#
+# Uso: desde la raiz del proyecto:
+#   python3 trabajo/instalar_careditor_estirar.txt
+# Despues: bash trabajo/construir-totalfix.txt
+#          adb install -r Drag_racing_totalfix.apk
+#
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_estirar"
+BAK = ".antes_estirar"
+
+# Base esperada: Fase 6 (flama real, AVAIL 0.50, LINEA_Y 368/480,
+# lista, AdapterBlanco, RUEDA F + RUEDAS) + fix3 (Lanczos-3).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.50f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 14 clases (Fase 6 + ESTIRAR $10): CarEditor, $1-$10,
+# $Datos, $AdapterBlanco, CarEditorView. (javac puede anadir
+# CarEditor$$ExternalSyntheticBackport0, sintetico: se instala
+# tambien si aparece, no se exige.)
+ESPERADAS_14 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali", "CarEditor$8.smali",
+    "CarEditor$9.smali", "CarEditor$10.smali",
+    "CarEditor$Datos.smali", "CarEditor$AdapterBlanco.smali",
+    "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  (aviso: comentario %s no aparece, se salta)" % que)
+        return texto, False
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    if nuevo in texto:
+        if obligatorio:
+            fail("ancla %s: el bloque nuevo ya esta (parche a "
+                 "medias?)" % que)
+        print("  (aviso: comentario %s ya esta, se salta)" % que)
+        return texto, False
+    return texto.replace(viejo, nuevo, 1), True
+
+
+# Pares (viejo, nuevo, que, obligatorio) de la vista. Los bloques
+# se generaron desde el Java verificado (CarEditorView_fase6.java
+# y CarEditorView_estirar.java): aplicar estos pares a la vista
+# Fase 6 da EXACTAMENTE la vista ESTIRAR (validado en la VM).
+PARES_VISTA = [
+
+    (""" * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS). RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original, como el nitro: se suma a Y2/d2y antes de la
+ * transformacion, asi escala con el cuerpo). RUEDAS: tocar una
+ * llanta y arrastrar vertical cambia SU tamano (editScaleR/F,
+ * multiplicadores de wheel1Scale/wheel2Scale del registro; los
+ * discos de 43 px NO se re-cortan). El tamano de la llanta se
+ * muestra con un circulo amarillo punteado alrededor del disco.
+ * GUARDAR escribe Y2/d2y distintos de Y1/d1y y las escalas.
+ *
+""", """ * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS). RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original, como el nitro: se suma a Y2/d2y antes de la
+ * transformacion, asi escala con el cuerpo). RUEDAS: tocar una
+ * llanta y arrastrar vertical cambia SU tamano (editScaleR/F,
+ * multiplicadores de wheel1Scale/wheel2Scale del registro; los
+ * discos de 43 px NO se re-cortan). El tamano de la llanta se
+ * muestra con un circulo amarillo punteado alrededor del disco.
+ * GUARDAR escribe Y2/d2y distintos de Y1/d1y y las escalas.
+ *
+ * ESTIRAR (10 dic): escala NO uniforme (editSx, editSy) para
+ * estirar/achatar el auto a lo largo (X) y a lo alto (Y). Cuatro
+ * modos excluyentes (NITRO, RUEDA F, RUEDAS, ESTIRAR). En modo
+ * ESTIRAR, arrastrar con 1 dedo: horizontal = largo (derecha =
+ * mas largo), vertical = alto (abajo = mas alto), factor
+ * multiplicativo por cada 300 px (igual que RUEDAS), clamp por
+ * eje 0.2-3.0. La escala efectiva es (editS*editSx,
+ * editS*editSy): se compone con el pellizco uniforme. Las
+ * ruedas se quedan REDONDAS (wheelD no cambia, solo se mueven
+ * sus centros) y el nitro se mueve con el cuerpo. GUARDAR
+ * remuestrea el _Detail.png con (sxT, syT) = (s*sx, s*sy).
+ *
+""", "V01-comentario-estirar", False),
+
+    ("""    // Centros y radios EN PANTALLA de las llantas (los calcula
+    // onDraw y los usa onTouchEvent para el hit-test).
+    float fRcx, fRcy, fRr, fFcx, fFcy, fFr;
+""", """    // Centros y radios EN PANTALLA de las llantas (los calcula
+    // onDraw y los usa onTouchEvent para el hit-test).
+    float fRcx, fRcy, fRr, fFcx, fFcy, fFr;
+
+    // ESTIRAR (10 dic): escala NO uniforme (sx, sy) para
+    // estirar/achatar el auto a lo largo (X) y a lo alto (Y).
+    // editSx/editSy son multiplicadores del largo/alto (1.0 =
+    // como esta); se componen con la escala uniforme editS: el
+    // factor total es (editS*editSx, editS*editSy). Las ruedas
+    // se quedan REDONDAS (wheelD no cambia, solo se mueven sus
+    // centros) y el nitro se mueve con el cuerpo. Los cuatro
+    // modos (NITRO, RUEDA F, RUEDAS, ESTIRAR) son excluyentes:
+    // activar uno apaga los otros tres.
+    boolean modoEstirar = false;
+    float editSx = 1f, editSy = 1f;
+""", "V02-campos-estirar", True),
+
+    ("""    // MODO NITRO: getters/setters para CarEditor (el boton NITRO)
+    // y para GUARDAR (la posicion movida). Los tres modos son
+    // excluyentes: activar uno apaga los otros dos (FASE 6).
+    void setModoNitro(boolean b) {
+        modoNitro = b;
+        if (b) { modoRuedaF = false; modoRuedas = false; }
+        invalidate();
+    }
+""", """    // MODO NITRO: getters/setters para CarEditor (el boton NITRO)
+    // y para GUARDAR (la posicion movida). Los cuatro modos son
+    // excluyentes: activar uno apaga los otros tres (FASE 6 +
+    // ESTIRAR).
+    void setModoNitro(boolean b) {
+        modoNitro = b;
+        if (b) { modoRuedaF = false; modoRuedas = false; modoEstirar = false; }
+        invalidate();
+    }
+""", "V03-setModoNitro-apaga-estirar", True),
+
+    ("""    void setModoRuedaF(boolean b) {
+        modoRuedaF = b;
+        if (b) { modoNitro = false; modoRuedas = false; }
+        invalidate();
+    }
+""", """    void setModoRuedaF(boolean b) {
+        modoRuedaF = b;
+        if (b) { modoNitro = false; modoRuedas = false; modoEstirar = false; }
+        invalidate();
+    }
+""", "V04-setModoRuedaF-apaga-estirar", True),
+
+    ("""    void setModoRuedas(boolean b) {
+        modoRuedas = b;
+        if (b) { modoNitro = false; modoRuedaF = false; }
+        ruedaActiva = 0;
+        invalidate();
+    }
+""", """    void setModoRuedas(boolean b) {
+        modoRuedas = b;
+        if (b) { modoNitro = false; modoRuedaF = false; modoEstirar = false; }
+        ruedaActiva = 0;
+        invalidate();
+    }
+""", "V05-setModoRuedas-apaga-estirar", True),
+
+    ("""    boolean isRuedasMovido() { return ruedasMovido; }
+    static int clampInt(int v, int lo, int hi) {
+""", """    boolean isRuedasMovido() { return ruedasMovido; }
+
+    // ESTIRAR (10 dic): getters/setters para CarEditor (boton
+    // ESTIRAR) y para GUARDAR (los factores sx/sy). Los cuatro
+    // modos son excluyentes: activar uno apaga los otros tres.
+    void setModoEstirar(boolean b) {
+        modoEstirar = b;
+        if (b) { modoNitro = false; modoRuedaF = false; modoRuedas = false; }
+        invalidate();
+    }
+    boolean isModoEstirar() { return modoEstirar; }
+    float getEditSx() { return editSx; }
+    float getEditSy() { return editSy; }
+    static int clampInt(int v, int lo, int hi) {
+""", "V06-setModoEstirar-getters", True),
+
+    ("""    // RESTAURAR (Fase 4): vuelve la vista a los valores con los
+    // que se abrio (editS=1, tx=ty=0). Solo en pantalla, no toca
+    // el disco. VOLVER tambien descarta, pero cerrando el editor.
+    // FASE 6: tambien resetea la altura delantera, los tamanos de
+    // rueda y los tres modos.
+    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        nitroX = d.nitroX; nitroY = d.nitroY;
+        nitroMovido = false; modoNitro = false;
+        editFy = 0f; ruedaFMovido = false; modoRuedaF = false;
+        editScaleR = 1f; editScaleF = 1f;
+        ruedasMovido = false; modoRuedas = false; ruedaActiva = 0;
+        invalidate();
+    }
+""", """    // RESTAURAR (Fase 4): vuelve la vista a los valores con los
+    // que se abrio (editS=1, tx=ty=0). Solo en pantalla, no toca
+    // el disco. VOLVER tambien descarta, pero cerrando el editor.
+    // FASE 6: tambien resetea la altura delantera, los tamanos de
+    // rueda y los tres modos. ESTIRAR: tambien resetea (editSx,
+    // editSy) y el modo.
+    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        nitroX = d.nitroX; nitroY = d.nitroY;
+        nitroMovido = false; modoNitro = false;
+        editFy = 0f; ruedaFMovido = false; modoRuedaF = false;
+        editScaleR = 1f; editScaleF = 1f;
+        ruedasMovido = false; modoRuedas = false; ruedaActiva = 0;
+        editSx = 1f; editSy = 1f; modoEstirar = false;
+        invalidate();
+    }
+""", "V07-restaurar-resetea-estirar", True),
+
+    ("""    float aLienzoX(float sx) {
+        return ((sx - baseLeft) / baseS - editTx) / editS;
+    }
+    float aLienzoY(float sy) {
+        return ((sy - baseTop) / baseS - editTy) / editS;
+    }
+
+    // Punto de pantalla de un punto del lienzo (CON la edicion).
+    float aPantallaX(float px) {
+        return baseLeft + (px * editS + editTx) * baseS;
+    }
+    float aPantallaY(float py) {
+        return baseTop + (py * editS + editTy) * baseS;
+    }
+""", """    // ESTIRAR: la escala efectiva es por eje (editS*editSx en X,
+    // editS*editSy en Y). La traslacion (editTx, editTy) se suma
+    // ANTES de la escala, como antes.
+    float aLienzoX(float sx) {
+        return ((sx - baseLeft) / baseS - editTx) / (editS * editSx);
+    }
+    float aLienzoY(float sy) {
+        return ((sy - baseTop) / baseS - editTy) / (editS * editSy);
+    }
+
+    // Punto de pantalla de un punto del lienzo (CON la edicion).
+    float aPantallaX(float px) {
+        return baseLeft + (px * editS * editSx + editTx) * baseS;
+    }
+    float aPantallaY(float py) {
+        return baseTop + (py * editS * editSy + editTy) * baseS;
+    }
+""", "V08-alienzo-apantalla-por-eje", True),
+
+    ("""        float bcx = ((d.bboxL + d.bboxR) / 2f) * editS + editTx;
+        float bcy = ((d.bboxT + d.bboxB) / 2f) * editS + editTy;
+""", """        // ESTIRAR: el centro del bbox usa la escala efectiva
+        // por eje (editS*editSx, editS*editSy).
+        float bcx = ((d.bboxL + d.bboxR) / 2f) * editS * editSx + editTx;
+        float bcy = ((d.bboxT + d.bboxB) / 2f) * editS * editSy + editTy;
+""", "V09-clampTxTy-por-eje", True),
+
+    ("""                    } else {
+                        ruedaActiva = 0;
+                        dragging = false;
+                    }
+                } else {
+                    dragging = dentroBbox(x, y);
+                }
+                return true;
+""", """                    } else {
+                        ruedaActiva = 0;
+                        dragging = false;
+                    }
+                } else if (modoEstirar) {
+                    // ESTIRAR: cualquier arrastre estira/achata
+                    // el auto (el modo ya dice que se esta
+                    // editando el largo/alto; no hace falta
+                    // acertar al bbox). El auto NO se mueve.
+                    dragging = true;
+                } else {
+                    dragging = dentroBbox(x, y);
+                }
+                return true;
+""", "V10-action-down-estirar", True),
+
+    ("""                    if (Math.abs(editScaleR - 1f) > 0.001f
+                            || Math.abs(editScaleF - 1f) > 0.001f) {
+                        ruedasMovido = true;
+                    }
+                    lastX = x; lastY = y;
+                    invalidate();
+                } else if (dragging) {
+""", """                    if (Math.abs(editScaleR - 1f) > 0.001f
+                            || Math.abs(editScaleF - 1f) > 0.001f) {
+                        ruedasMovido = true;
+                    }
+                    lastX = x; lastY = y;
+                    invalidate();
+                } else if (modoEstirar && dragging) {
+                    // ESTIRAR: horizontal = largo, vertical =
+                    // alto. Derecha = mas largo, izquierda = mas
+                    // corto; abajo = mas alto, arriba = mas
+                    // chato. Factor multiplicativo por cada 300 px
+                    // de arrastre (igual que RUEDAS): el arrastre
+                    // es relativo (delta desde el ultimo evento)
+                    // y acumulativo con lo ya ajustado. Clamp por
+                    // eje 0.2-3.0 (igual que la escala uniforme).
+                    float fx = 1f + (x - lastX) / 300f;
+                    float fy = 1f + (y - lastY) / 300f;
+                    editSx = clamp(editSx * fx, ESC_MIN, ESC_MAX);
+                    editSy = clamp(editSy * fy, ESC_MIN, ESC_MAX);
+                    lastX = x; lastY = y;
+                    invalidate();
+                } else if (dragging) {
+""", "V11-action-move-estirar", True),
+
+    ("""        if (d.detail != null) {
+            float cx = fr.left + CENTRO_CREADO_FRAC * fr.width();
+            float[] tr = transform(d.canvasW, d.bboxB, cx, lineaY,
+                    fr.width(), 0f);
+            float s0 = tr[0];
+            baseLeft = tr[1]; baseTop = tr[2]; baseS = s0;
+            float es = s0 * editS;
+            float eLeft = tr[1] + editTx * s0;
+            float eTop = tr[2] + editTy * s0;
+            c.drawBitmap(d.detail, null,
+                    new RectF(eLeft, eTop,
+                            eLeft + d.canvasW * es,
+                            eTop + d.canvasH * es),
+                    null);
+            // Cuadro del bbox editado + cruces verdes.
+            float bxl = eLeft + d.bboxL * es;
+            float bxt = eTop + d.bboxT * es;
+            float bxr = eLeft + d.bboxR * es;
+            float bxb = eTop + d.bboxB * es;
+            c.drawRect(bxl, bxt, bxr, bxb, paintDash);
+            cruz(c, bxl, bxt, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxr, bxt, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxl, bxb, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxr, bxb, Color.rgb(0, 220, 0), 14f);
+            carL = bxl; carT = bxt; carR = bxr; carB = bxb;
+            c.drawText("Editar: " + d.name,
+                    fr.left + 12f, fr.top + txt + 8f, paintTxt);
+            // Ruedas (del registro) y nitro, con la edicion.
+            if (d.hasFx) {
+                float r = DISCO_RADIO * es;
+                // Trasera (sin cambios).
+                float rCx = eLeft + (d.d1x + DISCO_RADIO) * es;
+                float rCy = eTop + (d.d1y + DISCO_RADIO) * es;
+                // Delantera (FASE 6): con la altura independiente
+                // editFy (en coordenadas del lienzo original, asi
+                // que pasa por la transformacion del auto como
+                // todo lo demas: (d2y + 21.5 + editFy) * es).
+                float fCx = eLeft + (d.d2x + DISCO_RADIO) * es;
+                float fCy = eTop
+                        + (d.d2y + DISCO_RADIO + editFy) * es;
+                // Centros y radios EN PANTALLA de las llantas
+                // (para el hit-test del modo RUEDAS): el radio de
+                // la llanta es tireR * escalaDeRueda * es.
+                fRcx = rCx; fRcy = rCy;
+                fRr = tireR_R * editScaleR * es;
+                fFcx = fCx; fFcy = fCy;
+                fFr = tireR_F * editScaleF * es;
+                // Circulos de las llantas (FASE 6): se dibujan
+                // cuando se esta editando el tamano (modo RUEDAS)
+                // o cuando alguna escala cambio (para que el cambio
+                // se vea). El disco verde (21.5) NO cambia: es el
+                // rin, y el tamano de la llanta es otra cosa.
+                if (modoRuedas || ruedasMovido) {
+                    c.drawCircle(rCx, rCy, fRr, paintLlanta);
+                    c.drawCircle(fCx, fCy, fFr, paintLlanta);
+                }
+                rueda(c, rCx, rCy, r,
+                        eLeft + d.x1 * es, eTop + d.y1 * es, "R");
+                rueda(c, fCx, fCy, r,
+                        eLeft + d.x2 * es,
+                        eTop + (d.y2 + editFy) * es, "F");
+            }
+            if (d.hasNitro) {
+                // La flama usa nitroX/nitroY (movibles en modo
+                // NITRO), no d.nitroX/d.nitroY: al moverla en el
+                // editor, se dibuja donde se puso.
+                float fx = eLeft + (nitroX - FLAMA_L) * es;
+                float fy = eTop + (nitroY - FLAMA_T) * es;
+                float fw = FLAMA_W * es;
+                float fh = FLAMA_H * es;
+                // FLAMA REAL: el bitmap de nitro.png (no la
+                // barrita naranja). Misma posicion y tamano.
+                if (flame != null) {
+                    c.drawBitmap(flame, null,
+                            new RectF(fx, fy, fx + fw, fy + fh),
+                            paintFlama);
+                } else {
+                    // Sin flame (no cargo nitro.png): el marcador
+                    // de respaldo del generador (circulo naranja
+                    // en la base), no un cuadro.
+                    float bcx = eLeft
+                            + (nitroX + FLAMA_BASE_X) * es;
+                    float bcy = eTop
+                            + (nitroY + FLAMA_BASE_Y) * es;
+                    float rr = Math.max(16f * es, 8f);
+                    c.drawCircle(bcx, bcy, rr, paintNaranja);
+                }
+                cruz(c,
+                        eLeft + (nitroX + FLAMA_BASE_X) * es,
+                        eTop + (nitroY + FLAMA_BASE_Y) * es,
+                        Color.rgb(255, 140, 0), 8f);
+                paintTxt.setTextSize(txt * 0.8f);
+                c.drawText("N", fx + fw + 4f, fy + fh, paintTxt);
+                paintTxt.setTextSize(txt);
+            }
+        }
+""", """        if (d.detail != null) {
+            float cx = fr.left + CENTRO_CREADO_FRAC * fr.width();
+            float[] tr = transform(d.canvasW, d.bboxB, cx, lineaY,
+                    fr.width(), 0f);
+            float s0 = tr[0];
+            baseLeft = tr[1]; baseTop = tr[2]; baseS = s0;
+            // ESTIRAR: escala efectiva por eje (la uniforme por
+            // el pellizco, compuesta con el estiramiento). es es
+            // la uniforme (para lo REDONDO: discos, flama y
+            // circulos de llanta, que no se deforman).
+            float es = s0 * editS;
+            float esx = s0 * editS * editSx;
+            float esy = s0 * editS * editSy;
+            float eLeft = tr[1] + editTx * s0;
+            float eTop = tr[2] + editTy * s0;
+            c.drawBitmap(d.detail, null,
+                    new RectF(eLeft, eTop,
+                            eLeft + d.canvasW * esx,
+                            eTop + d.canvasH * esy),
+                    null);
+            // Cuadro del bbox editado + cruces verdes.
+            float bxl = eLeft + d.bboxL * esx;
+            float bxt = eTop + d.bboxT * esy;
+            float bxr = eLeft + d.bboxR * esx;
+            float bxb = eTop + d.bboxB * esy;
+            c.drawRect(bxl, bxt, bxr, bxb, paintDash);
+            cruz(c, bxl, bxt, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxr, bxt, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxl, bxb, Color.rgb(0, 220, 0), 14f);
+            cruz(c, bxr, bxb, Color.rgb(0, 220, 0), 14f);
+            carL = bxl; carT = bxt; carR = bxr; carB = bxb;
+            c.drawText("Editar: " + d.name,
+                    fr.left + 12f, fr.top + txt + 8f, paintTxt);
+            // Ruedas (del registro) y nitro, con la edicion.
+            if (d.hasFx) {
+                float r = DISCO_RADIO * es;
+                // Trasera (sin cambios).
+                float rCx = eLeft + (d.d1x + DISCO_RADIO) * esx;
+                float rCy = eTop + (d.d1y + DISCO_RADIO) * esy;
+                // Delantera (FASE 6): con la altura independiente
+                // editFy (en coordenadas del lienzo original, asi
+                // que pasa por la transformacion del auto como
+                // todo lo demas: (d2y + 21.5 + editFy) * esy).
+                float fCx = eLeft + (d.d2x + DISCO_RADIO) * esx;
+                float fCy = eTop
+                        + (d.d2y + DISCO_RADIO + editFy) * esy;
+                // Centros y radios EN PANTALLA de las llantas
+                // (para el hit-test del modo RUEDAS): el radio de
+                // la llanta es tireR * escalaDeRueda * es (las
+                // llantas se quedan REDONDAS: el estiramiento
+                // solo mueve sus centros, no las deforma).
+                fRcx = rCx; fRcy = rCy;
+                fRr = tireR_R * editScaleR * es;
+                fFcx = fCx; fFcy = fCy;
+                fFr = tireR_F * editScaleF * es;
+                // Circulos de las llantas (FASE 6): se dibujan
+                // cuando se esta editando el tamano (modo RUEDAS)
+                // o cuando alguna escala cambio (para que el cambio
+                // se vea). El disco verde (21.5) NO cambia: es el
+                // rin, y el tamano de la llanta es otra cosa.
+                if (modoRuedas || ruedasMovido) {
+                    c.drawCircle(rCx, rCy, fRr, paintLlanta);
+                    c.drawCircle(fCx, fCy, fFr, paintLlanta);
+                }
+                rueda(c, rCx, rCy, r,
+                        eLeft + d.x1 * esx, eTop + d.y1 * esy, "R");
+                rueda(c, fCx, fCy, r,
+                        eLeft + d.x2 * esx,
+                        eTop + (d.y2 + editFy) * esy, "F");
+            }
+            if (d.hasNitro) {
+                // La flama usa nitroX/nitroY (movibles en modo
+                // NITRO), no d.nitroX/d.nitroY: al moverla en el
+                // editor, se dibuja donde se puso.
+                float fx = eLeft + (nitroX - FLAMA_L) * esx;
+                float fy = eTop + (nitroY - FLAMA_T) * esy;
+                float fw = FLAMA_W * es;
+                float fh = FLAMA_H * es;
+                // FLAMA REAL: el bitmap de nitro.png (no la
+                // barrita naranja). Misma posicion y tamano.
+                if (flame != null) {
+                    c.drawBitmap(flame, null,
+                            new RectF(fx, fy, fx + fw, fy + fh),
+                            paintFlama);
+                } else {
+                    // Sin flame (no cargo nitro.png): el marcador
+                    // de respaldo del generador (circulo naranja
+                    // en la base), no un cuadro.
+                    float bcx = eLeft
+                            + (nitroX + FLAMA_BASE_X) * esx;
+                    float bcy = eTop
+                            + (nitroY + FLAMA_BASE_Y) * esy;
+                    float rr = Math.max(16f * es, 8f);
+                    c.drawCircle(bcx, bcy, rr, paintNaranja);
+                }
+                cruz(c,
+                        eLeft + (nitroX + FLAMA_BASE_X) * esx,
+                        eTop + (nitroY + FLAMA_BASE_Y) * esy,
+                        Color.rgb(255, 140, 0), 8f);
+                paintTxt.setTextSize(txt * 0.8f);
+                c.drawText("N", fx + fw + 4f, fy + fh, paintTxt);
+                paintTxt.setTextSize(txt);
+            }
+        }
+""", "V12-ondraw-creado-por-eje", True),
+
+    ("""        // Lectura viva de la edicion (lienzo): escala, desplaza-
+        // miento y distancia de ruedas actual.
+        float ruedas = d.hasFx ? (d.x2 - d.x1) * editS : 0f;
+        String vivo = "x" + fmt2(editS)
+                + "   dx " + sgn(Math.round(editTx))
+                + " dy " + sgn(Math.round(editTy)) + " px"
+                + (d.hasFx ? "   ruedas " + fmt1(ruedas) + " px" : "")
+                + "   bbox "
+                + Math.round((d.bboxR - d.bboxL) * editS) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS)
+                + (modoNitro ? "   NITRO " + nitroX + "," + nitroY
+                        : "")
+                + (modoRuedaF ? "   RUEDA F"
+                        : "")
+                + (ruedaFMovido ? "   altF "
+                        + sgn(Math.round(editFy)) + "px" : "")
+                + (modoRuedas ? "   RUEDAS" : "")
+                + (ruedasMovido ? "   llanta T x" + fmt2(editScaleR)
+                        + " F x" + fmt2(editScaleF) : "");
+""", """        // Lectura viva de la edicion (lienzo): escala, desplaza-
+        // miento y distancia de ruedas actual.
+        // ESTIRAR: la distancia entre ruedas y el bbox usan la
+        // escala efectiva por eje (editS*editSx, editS*editSy).
+        float ruedas = d.hasFx ? (d.x2 - d.x1) * editS * editSx : 0f;
+        boolean est = Math.abs(editSx - 1f) > 0.001f
+                || Math.abs(editSy - 1f) > 0.001f;
+        String vivo = "x" + fmt2(editS)
+                + "   dx " + sgn(Math.round(editTx))
+                + " dy " + sgn(Math.round(editTy)) + " px"
+                + (d.hasFx ? "   ruedas " + fmt1(ruedas) + " px" : "")
+                + "   bbox "
+                + Math.round((d.bboxR - d.bboxL) * editS * editSx) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS * editSy)
+                + (modoNitro ? "   NITRO " + nitroX + "," + nitroY
+                        : "")
+                + (modoRuedaF ? "   RUEDA F"
+                        : "")
+                + (ruedaFMovido ? "   altF "
+                        + sgn(Math.round(editFy)) + "px" : "")
+                + (modoRuedas ? "   RUEDAS" : "")
+                + (ruedasMovido ? "   llanta T x" + fmt2(editScaleR)
+                        + " F x" + fmt2(editScaleF) : "")
+                + (modoEstirar ? "   ESTIRAR" : "")
+                + (est ? "   largo x" + fmt2(editSx)
+                        + " alto x" + fmt2(editSy) : "");
+""", "V13-readout-estirar", True),
+
+]
+
+# Pares (viejo, nuevo, que, obligatorio) del editor. Los bloques
+# se generaron desde el Java verificado (CarEditor_guardar_fix3.java
+# y CarEditor_estirar.java): aplicar estos pares a fix3 da
+# EXACTAMENTE el editor ESTIRAR (validado en la VM).
+PARES_EDITOR = [
+
+    (""" * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS) en la barra: GUARDAR/RESTAURAR/NITRO/
+ * RUEDA F/RUEDAS/VOLVER. RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original); al guardar, Y2/d2y quedan distintos de Y1/d1y (el
+ * registro ya no pone la misma altura a las dos ruedas). RUEDAS:
+ * tocar una rueda y arrastrar vertical cambia SU tamano
+ * (editScaleR/F, multiplicadores de wheel1Scale/wheel2Scale, los
+ * dos floats tras wheel2Name; los discos de 43 px NO se re-cortan).
+""", """ * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS) en la barra: GUARDAR/RESTAURAR/NITRO/
+ * RUEDA F/RUEDAS/VOLVER. RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original); al guardar, Y2/d2y quedan distintos de Y1/d1y (el
+ * registro ya no pone la misma altura a las dos ruedas). RUEDAS:
+ * tocar una rueda y arrastrar vertical cambia SU tamano
+ * (editScaleR/F, multiplicadores de wheel1Scale/wheel2Scale, los
+ * dos floats tras wheel2Name; los discos de 43 px NO se re-cortan).
+ *
+ * ESTIRAR (10 dic): escala NO uniforme (editSx, editSy) para
+ * estirar/achatar el auto a lo largo (X) y a lo alto (Y). Cuatro
+ * modos excluyentes (NITRO, RUEDA F, RUEDAS, ESTIRAR) con el
+ * boton ESTIRAR ($10). En modo ESTIRAR, arrastrar con 1 dedo:
+ * horizontal = largo, vertical = alto (factor multiplicativo por
+ * cada 300 px, clamp por eje 0.2-3.0). GUARDAR remuestrea el
+ * _Detail.png con (sxT, syT) = (s*sx, s*sy) y transforma el fx
+ * (X x sxT, Y x syT); wheelD NO cambia (ruedas redondas) y el
+ * nitro se mueve con el cuerpo. El crecimiento de lienzo y
+ * reSellarBorde funcionan por eje.
+""", "E01-comentario-estirar", False),
+
+    ("""        // Barra inferior (Fase 4 + lista/nitro + Fase 6): GUARDAR
+        // escribe PNG + fx y recarga la vista desde disco;
+        // RESTAURAR vuelve la vista a los valores con los que se
+        // abrio (solo en pantalla); NITRO activa el modo
+        // mover-nitro (arrastrar mueve la flama, no el auto);
+        // RUEDA F activa el modo altura delantera (arrastrar
+        // vertical mueve la rueda delantera arriba/abajo);
+        // RUEDAS activa el modo tamano de llanta (tocar una rueda
+        // y arrastrar vertical cambia SU tamano); VOLVER cierra
+        // sin guardar. Al guardar, la vista se recrea en la fila
+        // (indice 0, con los mismos params 72%).
+""", """        // Barra inferior (Fase 4 + lista/nitro + Fase 6 +
+        // ESTIRAR): GUARDAR escribe PNG + fx y recarga la vista
+        // desde disco; RESTAURAR vuelve la vista a los valores
+        // con los que se abrio (solo en pantalla); NITRO activa
+        // el modo mover-nitro (arrastrar mueve la flama, no el
+        // auto); RUEDA F activa el modo altura delantera
+        // (arrastrar vertical mueve la rueda delantera
+        // arriba/abajo); RUEDAS activa el modo tamano de llanta
+        // (tocar una rueda y arrastrar vertical cambia SU
+        // tamano); ESTIRAR activa el modo estirar/achatar
+        // (arrastrar horizontal = largo, vertical = alto);
+        // VOLVER cierra sin guardar. Al guardar, la vista se
+        // recrea en la fila (indice 0, con los mismos params 72%).
+""", "E02-comentario-barra", False),
+
+    ("""        final Button ruedaFB = new Button(act);
+        ruedaFB.setText("RUEDA F");
+        final Button ruedasB = new Button(act);
+        ruedasB.setText("RUEDAS");
+""", """        final Button ruedaFB = new Button(act);
+        ruedaFB.setText("RUEDA F");
+        final Button ruedasB = new Button(act);
+        ruedasB.setText("RUEDAS");
+        // ESTIRAR: boton de modo (10 dic). Se declara aqui (para
+        // el orden de la barra) pero su listener se pone DESPUES
+        // del de RUEDAS, para no renumerar las clases internas
+        // existentes (GUARDAR $3, RESTAURAR $4, VOLVER $5, NITRO
+        // $6, lista $7, RUEDA F $8, RUEDAS $9; ESTIRAR $10).
+        final Button estirarB = new Button(act);
+        estirarB.setText("ESTIRAR");
+""", "E03-declarar-estirarB", True),
+
+    ("""                            // La vista nueva trae los tres modos
+                            // apagados: los tres botones vuelven a
+                            // su texto de reposo (FASE 6).
+                            nitroB.setText("NITRO");
+                            ruedaFB.setText("RUEDA F");
+                            ruedasB.setText("RUEDAS");
+""", """                            // La vista nueva trae los cuatro modos
+                            // apagados: los cuatro botones vuelven
+                            // a su texto de reposo (FASE 6 +
+                            // ESTIRAR).
+                            nitroB.setText("NITRO");
+                            ruedaFB.setText("RUEDA F");
+                            ruedasB.setText("RUEDAS");
+                            estirarB.setText("ESTIRAR");
+""", "E04-guardar-resetea-estirarB", True),
+
+    ("""                vista[0].restaurar();
+                // restaurar() apaga los tres modos en la vista:
+                // los tres botones vuelven a su texto de reposo.
+                nitroB.setText("NITRO");
+                ruedaFB.setText("RUEDA F");
+                ruedasB.setText("RUEDAS");
+""", """                vista[0].restaurar();
+                // restaurar() apaga los cuatro modos en la vista:
+                // los cuatro botones vuelven a su texto de reposo.
+                nitroB.setText("NITRO");
+                ruedaFB.setText("RUEDA F");
+                ruedasB.setText("RUEDAS");
+                estirarB.setText("ESTIRAR");
+""", "E05-restaurar-resetea-estirarB", True),
+
+    ("""                // Los modos son excluyentes: al encender NITRO,
+                // los otros dos botones vuelven a su texto de
+                // reposo (la vista ya apago esos modos).
+                if (on) {
+                    ruedaFB.setText("RUEDA F");
+                    ruedasB.setText("RUEDAS");
+                }
+""", """                // Los modos son excluyentes: al encender NITRO,
+                // los otros tres botones vuelven a su texto de
+                // reposo (la vista ya apago esos modos).
+                if (on) {
+                    ruedaFB.setText("RUEDA F");
+                    ruedasB.setText("RUEDAS");
+                    estirarB.setText("ESTIRAR");
+                }
+""", "E06-nitro-resetea-estirarB", True),
+
+    ("""                ruedaFB.setText(on ? "RUEDA F: ON" : "RUEDA F");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedasB.setText("RUEDAS");
+                }
+""", """                ruedaFB.setText(on ? "RUEDA F: ON" : "RUEDA F");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedasB.setText("RUEDAS");
+                    estirarB.setText("ESTIRAR");
+                }
+""", "E07-ruedaF-resetea-estirarB", True),
+
+    ("""                ruedasB.setText(on ? "RUEDAS: ON" : "RUEDAS");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedaFB.setText("RUEDA F");
+                }
+""", """                ruedasB.setText(on ? "RUEDAS: ON" : "RUEDAS");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedaFB.setText("RUEDA F");
+                    estirarB.setText("ESTIRAR");
+                }
+""", "E08-ruedas-resetea-estirarB", True),
+
+    ("""        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(nitroB);
+        barra.addView(ruedaFB);
+        barra.addView(ruedasB);
+        barra.addView(volver);
+""", """        // ESTIRAR: listener ($10), DESPUES del de RUEDAS para no
+        // renumerar las $1-$9. Los modos son excluyentes: al
+        // encender uno, los otros tres botones vuelven a su texto
+        // de reposo (la vista ya apago esos modos con
+        // setModoEstirar). No pide hasFx: estirar trabaja sobre
+        // el PNG del cuerpo (siempre presente); el fx se
+        // transforma solo si el registro lo trae.
+        estirarB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean on = !vista[0].isModoEstirar();
+                vista[0].setModoEstirar(on);
+                estirarB.setText(on ? "ESTIRAR: ON" : "ESTIRAR");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedaFB.setText("RUEDA F");
+                    ruedasB.setText("RUEDAS");
+                }
+                toast(act, on
+                        ? "Estirar: arrastra con 1 dedo (derecha "
+                        + "= mas largo, abajo = mas alto)"
+                        : "Estirar: OFF");
+            }
+        });
+        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(nitroB);
+        barra.addView(ruedaFB);
+        barra.addView(ruedasB);
+        barra.addView(estirarB);
+        barra.addView(volver);
+""", "E09-listener-estirar-barra", True),
+
+    ("""    static void reSellarBorde(Bitmap src, Bitmap out,
+                              int l, int t, int r, int b,
+                              float s, float ftx, float fty) {
+        int nW = out.getWidth(), nH = out.getHeight();
+        for (int x = l; x < r; x++) {
+            reSellarPixel(src, out, x, t, s, ftx, fty, nW, nH);
+            reSellarPixel(src, out, x, b - 1, s, ftx, fty, nW, nH);
+        }
+        for (int y = t; y < b; y++) {
+            reSellarPixel(src, out, l, y, s, ftx, fty, nW, nH);
+            reSellarPixel(src, out, r - 1, y, s, ftx, fty, nW, nH);
+        }
+    }
+
+    static void reSellarPixel(Bitmap src, Bitmap out,
+                              int sx, int sy,
+                              float s, float ftx, float fty,
+                              int nW, int nH) {
+        int c = src.getPixel(sx, sy);
+        if ((c >>> 24) <= 10) return;
+        int dx = Math.round(sx * s + ftx);
+        int dy = Math.round(sy * s + fty);
+        if (dx < 0 || dy < 0 || dx >= nW || dy >= nH) return;
+        out.setPixel(dx, dy, c | 0xFF000000);
+    }
+""", """    // ESTIRAR (10 dic): sobrecarga no uniforme (esx, esy). La
+    // version de un solo factor delega con esx=esy=s: mismo
+    // resultado que fix3. El sellado sigue corriendo DESPUES del
+    // remuestreo, asi que es inmune al remuestreador.
+    static void reSellarBorde(Bitmap src, Bitmap out,
+                              int l, int t, int r, int b,
+                              float s, float ftx, float fty) {
+        reSellarBorde(src, out, l, t, r, b, s, s, ftx, fty);
+    }
+
+    static void reSellarBorde(Bitmap src, Bitmap out,
+                              int l, int t, int r, int b,
+                              float esx, float esy,
+                              float ftx, float fty) {
+        int nW = out.getWidth(), nH = out.getHeight();
+        for (int x = l; x < r; x++) {
+            reSellarPixel(src, out, x, t, esx, esy, ftx, fty,
+                    nW, nH);
+            reSellarPixel(src, out, x, b - 1, esx, esy, ftx, fty,
+                    nW, nH);
+        }
+        for (int y = t; y < b; y++) {
+            reSellarPixel(src, out, l, y, esx, esy, ftx, fty,
+                    nW, nH);
+            reSellarPixel(src, out, r - 1, y, esx, esy, ftx, fty,
+                    nW, nH);
+        }
+    }
+
+    static void reSellarPixel(Bitmap src, Bitmap out,
+                              int sx, int sy,
+                              float s, float ftx, float fty,
+                              int nW, int nH) {
+        reSellarPixel(src, out, sx, sy, s, s, ftx, fty, nW, nH);
+    }
+
+    static void reSellarPixel(Bitmap src, Bitmap out,
+                              int px, int py,
+                              float esx, float esy,
+                              float ftx, float fty,
+                              int nW, int nH) {
+        int c = src.getPixel(px, py);
+        if ((c >>> 24) <= 10) return;
+        int dx = Math.round(px * esx + ftx);
+        int dy = Math.round(py * esy + fty);
+        if (dx < 0 || dy < 0 || dx >= nW || dy >= nH) return;
+        out.setPixel(dx, dy, c | 0xFF000000);
+    }
+""", "E10-resellar-por-eje", True),
+
+    ("""    static Bitmap remuestrearLanczos(Bitmap src, float s,
+                                     float ftx, float fty,
+                                     int nW, int nH) {
+        int sw = src.getWidth(), sh = src.getHeight();
+        int[] srcPx = new int[sw * sh];
+        src.getPixels(srcPx, 0, sw, 0, 0, sw, sh);
+        int[] outPx = lanczosResample(srcPx, sw, sh, s, ftx, fty,
+                nW, nH);
+        Bitmap out = Bitmap.createBitmap(nW, nH,
+                Bitmap.Config.ARGB_8888);
+        out.setPixels(outPx, 0, nW, 0, 0, nW, nH);
+        return out;
+    }
+""", """    // ESTIRAR (10 dic): sobrecarga no uniforme (sx, sy). La
+    // version de un solo factor delega con sx=sy=s: mismo
+    // resultado que fix3.
+    static Bitmap remuestrearLanczos(Bitmap src, float s,
+                                     float ftx, float fty,
+                                     int nW, int nH) {
+        return remuestrearLanczos(src, s, s, ftx, fty, nW, nH);
+    }
+
+    static Bitmap remuestrearLanczos(Bitmap src, float sx, float sy,
+                                     float ftx, float fty,
+                                     int nW, int nH) {
+        int sw = src.getWidth(), sh = src.getHeight();
+        int[] srcPx = new int[sw * sh];
+        src.getPixels(srcPx, 0, sw, 0, 0, sw, sh);
+        int[] outPx = lanczosResample(srcPx, sw, sh, sx, sy,
+                ftx, fty, nW, nH);
+        Bitmap out = Bitmap.createBitmap(nW, nH,
+                Bitmap.Config.ARGB_8888);
+        out.setPixels(outPx, 0, nW, 0, 0, nW, nH);
+        return out;
+    }
+""", "E11-remuestrear-por-eje", True),
+
+    ("""    static int[] lanczosResample(int[] srcPx, int sw, int sh,
+                                 float s, float ftx, float fty,
+                                 int nW, int nH) {
+        float f = s < 1f ? s : 1f;
+        float radio = 3f / f;
+        int ancho = 2 * ((int) Math.ceil(radio)) + 1;
+        // --- pesos horizontales (una vez por columna destino) ---
+        int[] hStart = new int[nW];
+        int[] hCnt = new int[nW];
+        float[] hW = new float[nW * ancho];
+        for (int x = 0; x < nW; x++) {
+            float u = (x + 0.5f - ftx) / s - 0.5f;
+            int i0 = (int) Math.ceil(u - radio);
+            int i1 = (int) Math.floor(u + radio);
+            float suma = 0f;
+            int k = 0;
+            for (int i = i0; i <= i1; i++) {
+                float w = lanczosK((u - i) * f);
+                hW[x * ancho + k] = w;
+                suma += w;
+                k++;
+            }
+            hStart[x] = i0;
+            hCnt[x] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    hW[x * ancho + j] /= suma;
+                }
+            }
+        }
+        // --- pesos verticales (una vez por fila destino) ---
+        int[] vStart = new int[nH];
+        int[] vCnt = new int[nH];
+        float[] vW = new float[nH * ancho];
+        for (int y = 0; y < nH; y++) {
+            float v = (y + 0.5f - fty) / s - 0.5f;
+            int j0 = (int) Math.ceil(v - radio);
+            int j1 = (int) Math.floor(v + radio);
+            float suma = 0f;
+            int k = 0;
+            for (int j = j0; j <= j1; j++) {
+                float w = lanczosK((v - j) * f);
+                vW[y * ancho + k] = w;
+                suma += w;
+                k++;
+            }
+            vStart[y] = j0;
+            vCnt[y] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    vW[y * ancho + j] /= suma;
+                }
+            }
+        }
+        // --- pasada horizontal: tmp[y*nW + x] en float A,R,G,B ---
+        float[] tmp = new float[nW * sh * 4];
+        for (int y = 0; y < sh; y++) {
+            int fila = y * sw;
+            int tFila = y * nW * 4;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                int i0 = hStart[x];
+                int base = x * ancho;
+                for (int k = 0; k < hCnt[x]; k++) {
+                    int i = i0 + k;
+                    if (i < 0) i = 0;
+                    else if (i >= sw) i = sw - 1;
+                    float w = hW[base + k];
+                    int c = srcPx[fila + i];
+                    a += w * ((c >>> 24) & 0xFF);
+                    r += w * ((c >> 16) & 0xFF);
+                    g += w * ((c >> 8) & 0xFF);
+                    b += w * (c & 0xFF);
+                }
+                int t = tFila + x * 4;
+                tmp[t] = a; tmp[t + 1] = r;
+                tmp[t + 2] = g; tmp[t + 3] = b;
+            }
+        }
+        // --- pasada vertical + clamp a [0,255] ---
+        int[] outPx = new int[nW * nH];
+        for (int y = 0; y < nH; y++) {
+            int j0 = vStart[y];
+            int base = y * ancho;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                for (int k = 0; k < vCnt[y]; k++) {
+                    int j = j0 + k;
+                    if (j < 0) j = 0;
+                    else if (j >= sh) j = sh - 1;
+                    float w = vW[base + k];
+                    int t = (j * nW + x) * 4;
+                    a += w * tmp[t];
+                    r += w * tmp[t + 1];
+                    g += w * tmp[t + 2];
+                    b += w * tmp[t + 3];
+                }
+                int ia = a < 0f ? 0 : (a > 255f ? 255
+                        : Math.round(a));
+                int ir = r < 0f ? 0 : (r > 255f ? 255
+                        : Math.round(r));
+                int ig = g < 0f ? 0 : (g > 255f ? 255
+                        : Math.round(g));
+                int ib = b < 0f ? 0 : (b > 255f ? 255
+                        : Math.round(b));
+                outPx[y * nW + x] = (ia << 24) | (ir << 16)
+                        | (ig << 8) | ib;
+            }
+        }
+        return outPx;
+    }
+""", """    // ESTIRAR (10 dic): sobrecarga no uniforme (sx, sy). La
+    // version de un solo factor delega con sx=sy=s: mismo
+    // resultado que fix3. Cada eje tiene su propio f/radio/ancho
+    // de kernel (al achicar en un eje, ese kernel se ensancha
+    // 1/s de ese eje); las dos pasadas siguen siendo separables
+    // (horizontal con sx, vertical con sy). Convencion de centros
+    // de pixel: u = (x+0.5-ftx)/sx - 0.5, v = (y+0.5-fty)/sy - 0.5.
+    static int[] lanczosResample(int[] srcPx, int sw, int sh,
+                                 float s, float ftx, float fty,
+                                 int nW, int nH) {
+        return lanczosResample(srcPx, sw, sh, s, s, ftx, fty,
+                nW, nH);
+    }
+
+    static int[] lanczosResample(int[] srcPx, int sw, int sh,
+                                 float sx, float sy,
+                                 float ftx, float fty,
+                                 int nW, int nH) {
+        float fH = sx < 1f ? sx : 1f;
+        float radioH = 3f / fH;
+        int anchoH = 2 * ((int) Math.ceil(radioH)) + 1;
+        float fV = sy < 1f ? sy : 1f;
+        float radioV = 3f / fV;
+        int anchoV = 2 * ((int) Math.ceil(radioV)) + 1;
+        // --- pesos horizontales (una vez por columna destino) ---
+        int[] hStart = new int[nW];
+        int[] hCnt = new int[nW];
+        float[] hW = new float[nW * anchoH];
+        for (int x = 0; x < nW; x++) {
+            float u = (x + 0.5f - ftx) / sx - 0.5f;
+            int i0 = (int) Math.ceil(u - radioH);
+            int i1 = (int) Math.floor(u + radioH);
+            float suma = 0f;
+            int k = 0;
+            for (int i = i0; i <= i1; i++) {
+                float w = lanczosK((u - i) * fH);
+                hW[x * anchoH + k] = w;
+                suma += w;
+                k++;
+            }
+            hStart[x] = i0;
+            hCnt[x] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    hW[x * anchoH + j] /= suma;
+                }
+            }
+        }
+        // --- pesos verticales (una vez por fila destino) ---
+        int[] vStart = new int[nH];
+        int[] vCnt = new int[nH];
+        float[] vW = new float[nH * anchoV];
+        for (int y = 0; y < nH; y++) {
+            float v = (y + 0.5f - fty) / sy - 0.5f;
+            int j0 = (int) Math.ceil(v - radioV);
+            int j1 = (int) Math.floor(v + radioV);
+            float suma = 0f;
+            int k = 0;
+            for (int j = j0; j <= j1; j++) {
+                float w = lanczosK((v - j) * fV);
+                vW[y * anchoV + k] = w;
+                suma += w;
+                k++;
+            }
+            vStart[y] = j0;
+            vCnt[y] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    vW[y * anchoV + j] /= suma;
+                }
+            }
+        }
+        // --- pasada horizontal: tmp[y*nW + x] en float A,R,G,B ---
+        float[] tmp = new float[nW * sh * 4];
+        for (int y = 0; y < sh; y++) {
+            int fila = y * sw;
+            int tFila = y * nW * 4;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                int i0 = hStart[x];
+                int base = x * anchoH;
+                for (int k = 0; k < hCnt[x]; k++) {
+                    int i = i0 + k;
+                    if (i < 0) i = 0;
+                    else if (i >= sw) i = sw - 1;
+                    float w = hW[base + k];
+                    int c = srcPx[fila + i];
+                    a += w * ((c >>> 24) & 0xFF);
+                    r += w * ((c >> 16) & 0xFF);
+                    g += w * ((c >> 8) & 0xFF);
+                    b += w * (c & 0xFF);
+                }
+                int t = tFila + x * 4;
+                tmp[t] = a; tmp[t + 1] = r;
+                tmp[t + 2] = g; tmp[t + 3] = b;
+            }
+        }
+        // --- pasada vertical + clamp a [0,255] ---
+        int[] outPx = new int[nW * nH];
+        for (int y = 0; y < nH; y++) {
+            int j0 = vStart[y];
+            int base = y * anchoV;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                for (int k = 0; k < vCnt[y]; k++) {
+                    int j = j0 + k;
+                    if (j < 0) j = 0;
+                    else if (j >= sh) j = sh - 1;
+                    float w = vW[base + k];
+                    int t = (j * nW + x) * 4;
+                    a += w * tmp[t];
+                    r += w * tmp[t + 1];
+                    g += w * tmp[t + 2];
+                    b += w * tmp[t + 3];
+                }
+                int ia = a < 0f ? 0 : (a > 255f ? 255
+                        : Math.round(a));
+                int ir = r < 0f ? 0 : (r > 255f ? 255
+                        : Math.round(r));
+                int ig = g < 0f ? 0 : (g > 255f ? 255
+                        : Math.round(g));
+                int ib = b < 0f ? 0 : (b > 255f ? 255
+                        : Math.round(b));
+                outPx[y * nW + x] = (ia << 24) | (ir << 16)
+                        | (ig << 8) | ib;
+            }
+        }
+        return outPx;
+    }
+""", "E12-lanczos-por-eje", True),
+
+    ("""    // GUARDAR (Fase 4 + SIN LIMITE DE LIENZO 7 dic): aplica la
+    // transformacion viva (editS, editTx, editTy) al _Detail.png
+    // y al fx del registro, EN SITIO (misma longitud, patron
+    // saveToRecord). Devuelve true si se guardo. NUNCA en
+    // silencio: cada salida tiene toast. NO toca
+    // dealer_gears.txt ni el guardado del jugador. Misma
+    // transformacion para TODO (Fase 0): p' = p*s + t. Si el bbox
+    // transformado no cabe en el lienzo, el LIENZO CRECE (por
+    // eje) para que quepa; el lienzo nunca se achica.
+""", """    // GUARDAR (Fase 4 + SIN LIMITE DE LIENZO 7 dic + ESTIRAR
+    // 10 dic): aplica la transformacion viva (editS, editTx,
+    // editTy, editSx, editSy) al _Detail.png y al fx del
+    // registro, EN SITIO (misma longitud, patron saveToRecord).
+    // Devuelve true si se guardo. NUNCA en silencio: cada salida
+    // tiene toast. NO toca dealer_gears.txt ni el guardado del
+    // jugador. Misma transformacion para TODO (Fase 0): p' =
+    // p*sT + t, con sT = (s*sx, s*sy) por eje (ESTIRAR). Si el
+    // bbox transformado no cabe en el lienzo, el LIENZO CRECE
+    // (por eje) para que quepa; el lienzo nunca se achica.
+    // wheelD NO se estira (las ruedas se quedan redondas, solo
+    // se mueven sus centros) y el nitro se mueve con el cuerpo.
+""", "E13-comentario-guardar", False),
+
+    ("""    static boolean guardar(Activity act, String name,
+                           CarEditorView view) {
+        float s = view.getEditS();
+        float tx = view.getEditTx();
+        float ty = view.getEditTy();
+        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        // El nitro movido en modo NITRO tambien cuenta como cambio,
+        // y en FASE 6 la altura delantera (RUEDA F) y los tamanos
+        // de llanta (RUEDAS).
+        boolean cambioRuedaF = view.isRuedaFMovido()
+                || Math.abs(view.getEditFy()) > 0.5f;
+        boolean cambioRuedas = view.isRuedasMovido()
+                || Math.abs(view.getEditScaleR() - 1f) > 0.001f
+                || Math.abs(view.getEditScaleF() - 1f) > 0.001f;
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f && !view.isNitroMovido()
+                && !cambioRuedaF && !cambioRuedas) {
+            toast(act, "Sin cambios: nada que guardar");
+            return false;
+        }
+        // PNG actual de disco (fuente de verdad) y su bbox.
+        Bitmap src = cargarDetail(name);
+        if (src == null) {
+            toast(act, "No se pudo leer el _Detail.png de " + name);
+            return false;
+        }
+        int cw = src.getWidth(), ch = src.getHeight();
+        int[] bb = bbox(src);
+        float nL = bb[0] * s + tx, nT = bb[1] * s + ty;
+        float nR = bb[2] * s + tx, nB = bb[3] * s + ty;
+        float bbW = nR - nL, bbH = nB - nT;
+""", """    static boolean guardar(Activity act, String name,
+                           CarEditorView view) {
+        float s = view.getEditS();
+        float tx = view.getEditTx();
+        float ty = view.getEditTy();
+        // ESTIRAR (10 dic): factores no uniformes (sx, sy) y sus
+        // totales con la escala uniforme: sxT = s*sx, syT = s*sy.
+        // Todo punto p del registro/PNG se transforma como
+        // p' = p*sT + t, por eje (X con sxT, Y con syT).
+        float sx = view.getEditSx();
+        float sy = view.getEditSy();
+        float sxT = s * sx, syT = s * sy;
+        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        // El nitro movido en modo NITRO tambien cuenta como cambio,
+        // y en FASE 6 la altura delantera (RUEDA F) y los tamanos
+        // de llanta (RUEDAS). ESTIRAR tambien cuenta: si sx=sy=1
+        // (y no hay otro cambio) no hay nada que guardar.
+        boolean cambioRuedaF = view.isRuedaFMovido()
+                || Math.abs(view.getEditFy()) > 0.5f;
+        boolean cambioRuedas = view.isRuedasMovido()
+                || Math.abs(view.getEditScaleR() - 1f) > 0.001f
+                || Math.abs(view.getEditScaleF() - 1f) > 0.001f;
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f && !view.isNitroMovido()
+                && !cambioRuedaF && !cambioRuedas
+                && Math.abs(sx - 1f) < 0.001f
+                && Math.abs(sy - 1f) < 0.001f) {
+            toast(act, "Sin cambios: nada que guardar");
+            return false;
+        }
+        // PNG actual de disco (fuente de verdad) y su bbox.
+        Bitmap src = cargarDetail(name);
+        if (src == null) {
+            toast(act, "No se pudo leer el _Detail.png de " + name);
+            return false;
+        }
+        int cw = src.getWidth(), ch = src.getHeight();
+        int[] bb = bbox(src);
+        float nL = bb[0] * sxT + tx, nT = bb[1] * syT + ty;
+        float nR = bb[2] * sxT + tx, nB = bb[3] * syT + ty;
+        float bbW = nR - nL, bbH = nB - nT;
+""", "E14-guardar-top-sx-sy", True),
+
+    ("""        // Misma transformacion para TODO (Fase 0): p' = p*s + t.
+        // Los centros de disco se transforman como (d+21.5) y se
+        // resta 21.5 (escalar d directo deja el rin corrido
+        // 21.5-21.5*s px, efecto media luna).
+        float nWheelD = wheelD * s;
+        float nX1 = x1 * s + ftx, nY1 = y1 * s + fty;
+        float nX2 = x2 * s + ftx, nY2 = y2 * s + fty;
+        float nD1x = (d1x + 21.5f) * s + ftx - 21.5f;
+        float nD1y = (d1y + 21.5f) * s + fty - 21.5f;
+        float nD2x = (d2x + 21.5f) * s + ftx - 21.5f;
+        float nD2y = (d2y + 21.5f) * s + fty - 21.5f;
+        boolean hasD3 = !(d3x == 0f && d3y == 0f);
+        float nD3x = 0f, nD3y = 0f;
+        if (hasD3) {
+            nD3x = (d3x + 21.5f) * s + ftx - 21.5f;
+            nD3y = (d3y + 21.5f) * s + fty - 21.5f;
+        }
+        // FASE 6, RUEDA F: la altura delantera (editFy, en
+        // coordenadas del lienzo ORIGINAL) se suma a Y2/d2y ANTES
+        // de la transformacion del auto: al guardar, Y2 y d2y
+        // quedan distintos de Y1/d1y (el registro ya no pone la
+        // misma altura a las dos ruedas). La trasera no se toca.
+        float editFy = view.getEditFy();
+        if (Math.abs(editFy) > 0.5f) {
+            nY2 = (y2 + editFy) * s + fty;
+            nD2y = (d2y + 21.5f + editFy) * s + fty - 21.5f;
+        }
+""", """        // Misma transformacion para TODO (Fase 0 + ESTIRAR):
+        // p' = p*sT + t, por eje (X con sxT, Y con syT).
+        // Los centros de disco se transforman como (d+21.5) y se
+        // resta 21.5 (escalar d directo deja el rin corrido
+        // 21.5-21.5*s px, efecto media luna). wheelD NO cambia
+        // con ESTIRAR (las ruedas se quedan redondas: solo se
+        // mueven sus centros); sigue multiplicandose por la
+        // escala UNIFORME s, como antes.
+        float nWheelD = wheelD * s;
+        float nX1 = x1 * sxT + ftx, nY1 = y1 * syT + fty;
+        float nX2 = x2 * sxT + ftx, nY2 = y2 * syT + fty;
+        float nD1x = (d1x + 21.5f) * sxT + ftx - 21.5f;
+        float nD1y = (d1y + 21.5f) * syT + fty - 21.5f;
+        float nD2x = (d2x + 21.5f) * sxT + ftx - 21.5f;
+        float nD2y = (d2y + 21.5f) * syT + fty - 21.5f;
+        boolean hasD3 = !(d3x == 0f && d3y == 0f);
+        float nD3x = 0f, nD3y = 0f;
+        if (hasD3) {
+            nD3x = (d3x + 21.5f) * sxT + ftx - 21.5f;
+            nD3y = (d3y + 21.5f) * syT + fty - 21.5f;
+        }
+        // FASE 6, RUEDA F: la altura delantera (editFy, en
+        // coordenadas del lienzo ORIGINAL) se suma a Y2/d2y ANTES
+        // de la transformacion del auto: al guardar, Y2 y d2y
+        // quedan distintos de Y1/d1y (el registro ya no pone la
+        // misma altura a las dos ruedas). La trasera no se toca.
+        // Con ESTIRAR, editFy pasa por syT (el eje Y).
+        float editFy = view.getEditFy();
+        if (Math.abs(editFy) > 0.5f) {
+            nY2 = (y2 + editFy) * syT + fty;
+            nD2y = (d2y + 21.5f + editFy) * syT + fty - 21.5f;
+        }
+""", "E15-guardar-fx-por-eje", True),
+
+    ("""        // El nitro se mueve con el cuerpo (misma s+t), entero y
+        // con clamp (ancla de carrera, -400..400 / -100..300).
+        int nNitroX = clampInt(Math.round(nitroX * s + ftx),
+                -400, 400);
+        int nNitroY = clampInt(Math.round(nitroY * s + fty),
+                -100, 300);
+""", """        // El nitro se mueve con el cuerpo (misma sT+t, por eje),
+        // entero y con clamp (ancla de carrera, -400..400 /
+        // -100..300).
+        int nNitroX = clampInt(Math.round(nitroX * sxT + ftx),
+                -400, 400);
+        int nNitroY = clampInt(Math.round(nitroY * syT + fty),
+                -100, 300);
+""", "E16-guardar-nitro-por-eje", True),
+
+    ("""        Bitmap out = remuestrearLanczos(src, s, ftx, fty, nW, nH);
+        reSellarBorde(src, out, bb[0], bb[1], bb[2], bb[3],
+                s, ftx, fty);
+""", """        // ESTIRAR: el PNG se remuestrea con (sxT, syT) y el
+        // re-sellado del borde usa los mismos factores por eje.
+        Bitmap out = remuestrearLanczos(src, sxT, syT,
+                ftx, fty, nW, nH);
+        reSellarBorde(src, out, bb[0], bb[1], bb[2], bb[3],
+                sxT, syT, ftx, fty);
+""", "E17-guardar-png-por-eje", True),
+
+    ("""        float eL = bb[0] * s + ftx, eT = bb[1] * s + fty;
+        float eR = bb[2] * s + ftx, eB = bb[3] * s + fty;
+""", """        // ESTIRAR: el bbox teorico usa los factores por eje.
+        float eL = bb[0] * sxT + ftx, eT = bb[1] * syT + fty;
+        float eR = bb[2] * sxT + ftx, eB = bb[3] * syT + fty;
+""", "E18-guardar-validacion-por-eje", True),
+
+]
+
+def aplicar_vista():
+    """Aplica PARES_VISTA a trabajo/CarEditorView.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    src = read(JAVA_VIEW)
+    # "ESTIRAR: ON" NO vive en la vista (vive en CarEditor.java,
+    # el listener $10); aqui la marca es el readout "largo x".
+    if ("setModoEstirar" in src and "getEditSx" in src
+            and "getEditSy" in src and "largo x" in src):
+        print("  ya esta en CarEditorView.java: YA esta aplicado.")
+        return False
+    for viejo, nuevo, que, obl in PARES_VISTA:
+        src, _ = _reemplazar(src, viejo, nuevo, obl, que)
+    # Respaldo ANTES de escribir (el archivo en disco todavia es
+    # el original; no se sobrescribe si ya existe).
+    backup(JAVA_VIEW, BAK)
+    write(JAVA_VIEW, src)
+    print("  CarEditorView.java parcheado.")
+    return True
+
+
+def aplicar_editor():
+    """Aplica PARES_EDITOR a trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    src = read(JAVA_EDITOR)
+    if ("setModoEstirar" in src and "getEditSx" in src
+            and "getEditSy" in src and "ESTIRAR: ON" in src
+            and "estirarB" in src):
+        print("  ya esta en CarEditor.java: YA esta aplicado.")
+        return False
+    for viejo, nuevo, que, obl in PARES_EDITOR:
+        src, _ = _reemplazar(src, viejo, nuevo, obl, que)
+    # Respaldo ANTES de escribir (el archivo en disco todavia es
+    # el original; no se sobrescribe si ya existe).
+    backup(JAVA_EDITOR, BAK)
+    write(JAVA_EDITOR, src)
+    print("  CarEditor.java parcheado.")
+    return True
+
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas ANTES de parchear nada.
+    Si el editor/vista ya estan aplicados, se saltan (es
+    idempotente). No escribe nada."""
+    print("== Pre-vuelo (anclas) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    # La vista debe ser Fase 6 (si no, la base no es la esperada).
+    for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                 "float sComun = 0f;", "float sFija",
+                 "moverNitroA", "modoNitro", "loadFlame",
+                 "ARRASTRE_DX", "paintFlama",
+                 "editFy", "setModoRuedaF", "setModoRuedas",
+                 "paintLlanta"):
+        if need not in src_v:
+            fail("pre-vuelo vista: no trae %s (no es Fase 6?)" % need)
+    # El editor debe ser fix3 (si no, la base no es la esperada).
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "guardar(", "validarBin",
+                 "leerFx",
+                 # FASE 6 (base esperada)
+                 "offEscalas", "RUEDA F: ON", "RUEDAS: ON",
+                 "clampF", "wheel1Scale", "wheel2Scale",
+                 # Base fix3 (lo que se conserva)
+                 "remuestrearLanczos", "lanczosResample",
+                 "lanczosK", "reSellarBorde", "tieneContenido",
+                 "crecioLienzo", "MARGEN_LIENZO"):
+        if need not in src_e:
+            fail("pre-vuelo editor: no trae %s (se esperaba fix3)"
+                 % need)
+    if "setFilterBitmap" in src_e:
+        fail("pre-vuelo editor: todavia trae setFilterBitmap "
+             "(no es fix3)")
+    if "tolValidacion" in src_e:
+        fail("pre-vuelo editor: todavia trae tolValidacion "
+             "(no es fix3)")
+    vista_ya = ("setModoEstirar" in src_v and "getEditSx" in src_v
+                and "getEditSy" in src_v)
+    editor_ya = ("setModoEstirar" in src_e and "getEditSx" in src_e
+                 and "getEditSy" in src_e and "estirarB" in src_e)
+    if vista_ya and editor_ya:
+        print("  (vista y editor ya aplicados: se saltan las anclas)")
+        return
+    if vista_ya != editor_ya:
+        fail("pre-vuelo: la vista y el editor no coinciden "
+             "(uno ya trae ESTIRAR y el otro no: parche a medias?)")
+    for viejo, nuevo, que, obl in PARES_VISTA:
+        n = src_v.count(viejo)
+        if n != 1:
+            fail("pre-vuelo vista %s: aparece %d veces "
+                 "(se esperaba 1)" % (que, n))
+        if nuevo in src_v:
+            fail("pre-vuelo vista %s: el bloque nuevo ya esta "
+                 "(parche a medias?)" % que)
+    for viejo, nuevo, que, obl in PARES_EDITOR:
+        n = src_e.count(viejo)
+        if n != 1:
+            fail("pre-vuelo editor %s: aparece %d veces "
+                 "(se esperaba 1)" % (que, n))
+        if nuevo in src_e:
+            fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                 "(parche a medias?)" % que)
+    print("  OK [anclas]")
+
+
+def instalar_clase():
+    """Compila SOLO CarEditor.java + CarEditorView.java (nunca
+    *.java: el wildcard falla porque otros archivos necesitan
+    stubs), pasa por d8 + baksmali, verifica las 14 clases y el
+    contenido del .smali, e instala con respaldos .antes_estirar."""
+    print("== Compilar + instalar ==")
+    # LECCION (5 dic): borrar intermedios viejos antes de
+    # recompilar, para no empaquetar clases $N obsoletas.
+    for d in ("java/out", "java/dex", "java/smali"):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put.
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados.
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan14 = ESPERADAS_14 - halladas
+    if faltan14:
+        fail("no estan las 14 clases: faltan %s"
+             % ", ".join(sorted(faltan14)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames(",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView",
+                            "AdapterBlanco",
+                            # FASE 6
+                            "offEscalas", "clampF", "wheel1Scale",
+                            "wheel2Scale", "RUEDA F", "RUEDAS",
+                            # SIN LIMITE DE LIENZO (fix1)
+                            "lienzo nuevo", "MARGEN_LIENZO",
+                            # FIX2 (base)
+                            "reSellarBorde", "reSellarPixel",
+                            "tieneContenido", "salio en blanco",
+                            "bbox teorico",
+                            # FIX3 (base, se conserva)
+                            "remuestrearLanczos", "lanczosResample",
+                            "lanczosK",
+                            # ESTIRAR (este fix): getEditSx/Sy se
+                            # llaman en guardar() (aqui) y el texto
+                            # "ESTIRAR" del boton se pone en
+                            # openEditor() (aqui). setModoEstirar y
+                            # "ESTIRAR: ON" viven en $10 (el
+                            # listener), no aqui.
+                            "getEditSx", "getEditSy", "ESTIRAR"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX",
+                            "loadFlame", "ARRASTRE_DX",
+                            "graphics/nitro.png",
+                            "setModoRuedaF",
+                            "isRuedaFMovido", "getEditFy",
+                            "setModoRuedas", "isRuedasMovido",
+                            "getEditScaleR", "getEditScaleF",
+                            "paintLlanta",
+                            # ESTIRAR (este fix)
+                            "setModoEstirar", "isModoEstirar",
+                            "getEditSx", "getEditSy",
+                            "largo x", "alto x"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+        "CarEditor$8.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDA F: ON", "setModoRuedaF"),
+        "CarEditor$9.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDAS: ON", "setModoRuedas"),
+        "CarEditor$10.smali": ("Landroid/view/View$OnClickListener;",
+                               "ESTIRAR: ON", "setModoEstirar"),
+        "CarEditor$AdapterBlanco.smali": ("getView", "setTextColor",
+                                          "ArrayAdapter"),
+    }
+    # Lo viejo NO debe estar en el .smali nuevo (fix1 y anteriores).
+    ausentes = {
+        "CarEditor.smali": ("No cabe en el lienzo",
+                            "baja la escala",
+                            "tolValidacion",
+                            "no quedo como se esperaba",
+                            # FIX3: el bilineal ya no existe en
+                            # CarEditor (la vista sigue usando
+                            # drawBitmap en CarEditorView.smali).
+                            "setFilterBitmap", "drawBitmap"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+        for no in ausentes.get(nombre, ()):
+            if no in sm:
+                fail("%s todavia trae %s (el fix no se aplico?)"
+                     % (nombre, no))
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+print("== Editor: modo ESTIRAR (escala no uniforme) ==")
+print("  (estirar/achatar el auto a lo largo y a lo alto;")
+print("   las ruedas se quedan redondas, el nitro se mueve")
+print("   con el cuerpo, y el Lanczos-3 sigue intacto)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_vista = aplicar_vista()
+cambio_editor = aplicar_editor()
+# Idempotencia REAL: no basta con que el Java este parcheado (la
+# primera corrida puede haber fallado en la verificacion del .smali
+# y no haber instalado nada). Solo se salta si el .smali YA instalado
+# en dec_totalfix trae el codigo nuevo; si no, se recompila e
+# instala aunque el Java ya este listo.
+if not cambio_vista and not cambio_editor:
+    smali_e = os.path.join(DEST, "CarEditor.smali")
+    smali_v = os.path.join(DEST, "CarEditorView.smali")
+    smali_10 = os.path.join(DEST, "CarEditor$10.smali")
+    todo_ok = False
+    if (os.path.exists(smali_e) and os.path.exists(smali_v)
+            and os.path.exists(smali_10)):
+        txt_e = read(smali_e)
+        txt_v = read(smali_v)
+        txt_10 = read(smali_10)
+        todo_ok = ("getEditSx" in txt_e
+                   and "getEditSy" in txt_e
+                   and "ESTIRAR" in txt_e
+                   and "remuestrearLanczos" in txt_e
+                   and "lanczosResample" in txt_e
+                   and "reSellarBorde" in txt_e
+                   and "setFilterBitmap" not in txt_e
+                   and "setModoEstirar" in txt_v
+                   and "getEditSx" in txt_v
+                   and "getEditSy" in txt_v
+                   and "largo x" in txt_v
+                   and "ESTIRAR: ON" in txt_10
+                   and "setModoEstirar" in txt_10)
+    if todo_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("No se recompilo ni reinstalo nada.")
+        sys.exit(0)
+    print("  (Java ya parcheado, pero el .smali instalado no trae "
+          "el cambio: se recompila e instala)")
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)

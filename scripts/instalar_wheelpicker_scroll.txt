@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR WHEELPICKER SCROLL — recrea el WheelPicker mejorado con los
+botones a la izquierda en modo scroll (3 dic).
+Hace todo en un paso:
+  1) Genera trabajo/WheelPicker.java desde WheelPicker_rin_indep.txt
+     con el layout nuevo (panel izquierdo con scroll + vista del auto
+     a la derecha).
+  2) Lo compila (javac + d8 + baksmali) a smali.
+  3) Instala los .smali en dec_totalfix/smali_classes5/com/mod/,
+     EXCEPTO WheelPicker$NitroView.smali, que se CONSERVA tal como está
+     (ya trae los parches puntero + recal40 + desvio50; si se
+     recompilara desde el Java viejo se perderían).
+Requiere en trabajo/: WheelPicker_rin_indep.txt
+y en la PC: javac, d8, baksmali.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_wheelpicker_scroll.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+TRABAJO = "trabajo"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+# ---------------------------------------------------------------- 1) Generar
+print("== Generar WheelPicker.java (layout scroll) ==")
+gen = os.path.join(TRABAJO, "crear_wheelpicker_scroll.txt")
+if not os.path.exists(gen):
+    print("ERROR: falta trabajo/crear_wheelpicker_scroll.txt"); sys.exit(1)
+run([sys.executable, gen], "generar")
+
+java_src = os.path.join(TRABAJO, "WheelPicker.java")
+if not os.path.exists(java_src):
+    print("ERROR: no se generó", java_src); sys.exit(1)
+
+# ---------------------------------------------------------------- 2) Compilar
+print("== Compilar WheelPicker.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+shutil.copy2(java_src, "java/src/com/mod/WheelPicker.java")
+# Stubs SOLO para que javac resuelva los símbolos: WheelPicker usa
+# ImageProc (disk, DW) y CarImages (create de 9 args). Los .java reales
+# de ImageProc/CarImages en el proyecto ya traen parches en el smali
+# (tamaños, etc.), así que NO se recompilan: estos stubs solo sirven
+# para compilar y NO se instalan (solo se copia WheelPicker*.smali).
+# Sus firmas deben coincidir con las reales o el .dex no enlazará.
+# Van en java/stub/ (aparte) para no pisar ningún .java real.
+os.makedirs("java/stub/com/mod", exist_ok=True)
+stub_ip = os.path.join("java/stub/com/mod", "ImageProc.java")
+with open(stub_ip, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class ImageProc {\n"
+            "    public static final int W = 272, H = 136, DW = 43;\n"
+            "    public static int[] disk(int[] src, int sw, int sh, double cx, double cy, double r) { return null; }\n"
+            "}\n")
+stub_ci = os.path.join("java/stub/com/mod", "CarImages.java")
+with open(stub_ci, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarImages {\n"
+            "    public static double frontWheelY = -1;\n"
+            "    public static String create(String photo, String name, String outDir,\n"
+            "                                double rear, double front, double wheelY,\n"
+            "                                double rimR, double rimF, String lockedRim) { return null; }\n"
+            "}\n")
+print("  (stubs ImageProc/CarImages solo para compilar; no se instalan)")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/WheelPicker.java",
+     stub_ip, stub_ci], "javac")
+# d8 con TODAS las clases generadas (WheelPicker + internas/anónimas + stubs).
+# Los stubs van en el dex para que d8 resuelva las referencias, pero en
+# la instalación solo se copia WheelPicker*.smali (los stubs no se instalan).
+clases = sorted(glob.glob("java/out/com/mod/*.class"))
+if not clases:
+    print("ERROR: javac no generó clases"); sys.exit(1)
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+
+# ---------------------------------------------------------------- 3) Instalar (sin tocar NitroView)
+print("== Instalar smali (conservando NitroView parcheado) ==")
+smali_dir = "java/smali/com/mod"
+if not os.path.isdir(smali_dir):
+    print("ERROR: baksmali no generó", smali_dir); sys.exit(1)
+nitro = os.path.join(BASE, "WheelPicker$NitroView.smali")
+if not os.path.exists(nitro):
+    print("AVISO: no existe", nitro, "(se instalará el NitroView del Java, SIN los parches)")
+for src in sorted(glob.glob(os.path.join(smali_dir, "WheelPicker*.smali"))):
+    name = os.path.basename(src)
+    if name == "WheelPicker$NitroView.smali":
+        print("  SALTAR %s (se conserva el parcheado: puntero+recal40+desvio50)" % name)
+        continue
+    dst = os.path.join(BASE, name)
+    if os.path.exists(dst):
+        bak = dst + ".antes_wpscroll"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+    shutil.copy2(src, dst)
+    print("  OK [%s]" % name)
+print("LISTO. WheelPicker con panel izquierdo en scroll instalado.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

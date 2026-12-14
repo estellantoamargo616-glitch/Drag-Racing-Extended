@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR ANCLAJE CARRERA NITROVIEW — el puntero del nitro deja de
+depender del lienzo: donde se deje la cruz en la vista previa, ahi
+queda la flama en la carrera, sin importar el tamano del lienzo.
+
+PROBLEMA (medido y documentado 3-5 dic 2026):
+  La vista previa y la carrera NO usaban el mismo anclaje para
+  convertir (nitroX, nitroY) <-> posicion de la flama en el lienzo.
+  El editor web (v15, Offset 4,0) y el Java original del NitroView
+  usan el anclaje DEL JUEGO, probado en carrera con 114 autos:
+      flama izquierda = nitroX - 0.65
+      flama arriba    = nitroY - 5.5
+      base de la flama = (nitroX + 66.35, nitroY + 5.5)
+  Pero el smali VIVO del NitroView trae dos parches encadenados que
+  movieron ese anclaje:
+    recal40 (3 dic): puso flameL = nitroX - 4, flameT = nitroY,
+      setFlame = (l + 4, t).  Confundio la posicion del MARCADOR
+      del editor web (que lleva un translate 5% = 3.35 px) con la
+      esquina de la flama: error constante de +3.35 en X y +5.5 en Y.
+    desvio50 (3 dic): puso flameL = nitroX + 46, setFlame X = l - 46.
+      Se ajusto con UN solo auto (el Clubsport) ANTES del fix del
+      bbox, cuando la vista previa encuadraba el bitmap completo y
+      la carrera el bbox del contenido: ese "desvio de 50" era en
+      realidad el error de encuadre (que depende del tamano), no del
+      anclaje. Como constante no puede funcionar para todos los
+      tamanos: por eso la Y cambiaba de direccion con el tamano
+      (chiquito: flama 32 px abajo; RX8: 48 px arriba).
+  Resultado vivo: la carrera dibuja la flama 46.65 px de lienzo a
+  la IZQUIERDA y 5.5 px ARRIBA de donde se puso en la vista previa,
+  siempre (error constante), mas el residuo de encuadre que el fix
+  del bbox ya corrigio. Por eso el offset fijo (+26,-15) tampoco
+  sirvio: era otra constante sobre un error que depende del tamano.
+
+CORRECCION (este instalador):
+  Vuelve el anclaje del NitroView al DEL JUEGO (el del editor web
+  y del Java original), en valores ABSOLUTOS:
+      flameL()  = nitroX - 0.65
+      flameT()  = nitroY - 5.5
+      setFlame() = (l + 0.65, t + 5.5)
+  Como la vista previa ya encuadra el bbox del contenido (fix
+  nitroviewbbox, 5 dic) igual que la carrera, y el anclaje vuelve
+  a ser el del juego, la flama cae donde se pone SIN importar el
+  tamano del lienzo: no hay tabla por lienzo ni offset fijo.
+  El instalador NO pone valores a ciegas: mide el neto vivo de
+  cada metodo (flameL = nitroX + cL, flameT = nitroY + cT) y lo
+  lleva al objetivo, sea cual sea la base (recal40, desvio50,
+  offset, o el Java original). Verifica que setFlame sea la
+  inversa exacta de flameL/flameT antes y despues.
+  NO toca onSizeChanged/contentBbox (el fix del bbox queda
+  intacto), ni el clamp de setFlame ([-400,400] x [-100,300]),
+  ni registros, ni estructura.
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_nitroview_anclaje_carrera.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Prueba: crea un auto CHIQUITO y uno TAMANO RX8; en cada uno toca
+  el escape en el NitroView y corre. En AMBOS la flama debe caer
+  en el escape en carrera sin corregir a mano. Si quedara un
+  residuo, debe ser el MISMO en los dos tamanos (entonces se
+  calibra una sola vez); si cambia con el tamano, avisar con los
+  dos valores y se hace la tabla por lienzo.
+"""
+import os, re, shutil, struct, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_anclajecarrera"
+MARK = "anclajecarrera"
+
+# Anclaje del juego (editor web v15 + Java original), en valores absolutos.
+C_L_OBJ = -0.65   # flameL() = nitroX - 0.65
+C_T_OBJ = -5.5    # flameT() = nitroY - 5.5
+S_X_OBJ = 0.65    # setFlame: nitroX = l + 0.65  (= -C_L_OBJ)
+S_Y_OBJ = 5.5     # setFlame: nitroY = t + 5.5   (= -C_T_OBJ)
+TOL = 0.01
+
+
+def f32(hexstr):
+    return struct.unpack("<f", struct.pack("<I", int(hexstr, 16)))[0]
+
+
+def h32(x):
+    return "0x%08x" % struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def metodo(txt, nombre):
+    m = re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)",
+        txt, re.S)
+    return m
+
+
+def const_lineas(body):
+    out = []
+    for i, ln in enumerate(body.split("\n")):
+        m = re.match(r"^(\s*)(const(?:/high16)?)\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+        if m:
+            out.append((i, m.group(3), m.group(4), m.group(2)))
+    return out
+
+
+def reemplazar_constante(body, idx_linea, nuevo_valor):
+    lineas = body.split("\n")
+    ln = lineas[idx_linea]
+    m = re.match(r"^(\s*)(const(?:/high16)?)\s+([vp]\d+),\s+0x[0-9a-fA-F]+\b(.*)$", ln)
+    if not m:
+        raise SystemExit("ERROR interno: la linea ya no es una constante: %r" % ln)
+    indent, instr, reg, resto = m.group(1), m.group(2), m.group(3), m.group(4)
+    nuevo_hex = h32(nuevo_valor)
+    if instr == "const/high16" and int(nuevo_hex, 16) & 0xFFFF != 0:
+        instr = "const"
+    lineas[idx_linea] = "%s%s %s, %s    # %.4gf" % (indent, instr, reg, nuevo_hex, nuevo_valor)
+    return "\n".join(lineas)
+
+
+def pares_const_op(body, regs, ops):
+    lineas = body.split("\n")
+    consts = const_lineas(body)
+    res = []
+    usado = set()
+    for j, ln in enumerate(lineas):
+        m = re.match(r"^\s*(sub|add)-float/2addr\s+([vp]\d+),\s+([vp]\d+)\s*$", ln)
+        if not m:
+            continue
+        op, dst, src = m.group(1), m.group(2), m.group(3)
+        if op not in ops:
+            continue
+        cand = [c for c in consts if c[0] < j and c[1] == src and c[0] not in usado]
+        if not cand:
+            continue
+        idx, reg, hexv, instr = cand[-1]
+        res.append((idx, f32(hexv), op))
+        usado.add(idx)
+    return res
+
+
+def neto(body):
+    """Neto de flameL/flameT: metodo = nitro + c (c = sum(add) - sum(sub))."""
+    pares = pares_const_op(body, None, ("sub", "add"))
+    if not pares:
+        return None, pares
+    c = 0.0
+    for _, v, op in pares:
+        c += v if op == "add" else -v
+    return c, pares
+
+
+def llevar_a_objetivo(body, objetivo):
+    """Ajusta UNA constante del cuerpo para que su neto sea `objetivo`.
+    Devuelve (cuerpo_nuevo, neto_viejo, neto_nuevo)."""
+    c, pares = neto(body)
+    if c is None:
+        return None, None, None
+    if abs(c - objetivo) <= TOL:
+        return body, c, c
+    delta = objetivo - c
+    add_par = [p for p in pares if p[2] == "add"]
+    sub_par = [p for p in pares if p[2] == "sub"]
+    if add_par:
+        idx, val, _ = add_par[-1]
+        nuevo = val + delta
+        body = reemplazar_constante(body, idx, nuevo)
+        print("    const add %.4g -> %.4g" % (val, nuevo))
+    elif sub_par:
+        idx, val, _ = sub_par[-1]
+        nuevo = val - delta
+        body = reemplazar_constante(body, idx, nuevo)
+        print("    const sub %.4g -> %.4g" % (val, nuevo))
+    else:
+        return None, None, None
+    c2, _ = neto(body)
+    return body, c, c2
+
+
+def const_antes_de_add(body, reg_dst):
+    lineas = body.split("\n")
+    last = None
+    for j, ln in enumerate(lineas):
+        cm = re.match(r"^\s*const(?:/high16)?\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+        if cm:
+            last = (j, cm.group(1), cm.group(2))
+        am = re.match(r"^\s*add-float/2addr\s+%s,\s+([vp]\d+)\s*$" % re.escape(reg_dst), ln)
+        if am and last is not None and last[1] == am.group(1):
+            return last
+    return None
+
+
+def main():
+    if not os.path.exists(P):
+        print("ERROR: no está", P); sys.exit(1)
+    with open(P, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+
+    # Estado actual (se mide, no se supone).
+    mL = metodo(txt, "flameL")
+    mT = metodo(txt, "flameT")
+    mS = metodo(txt, "setFlame")
+    if not mL or not mT or not mS:
+        print("ERROR: no se hallaron flameL/flameT/setFlame"); sys.exit(1)
+    cL0, _ = neto(mL.group(2))
+    cT0, _ = neto(mT.group(2))
+    if cL0 is None or cT0 is None:
+        print("ERROR: flameL/flameT sin constantes float reconocibles"); sys.exit(1)
+    cx0 = const_antes_de_add(mS.group(2), "p1")
+    cy0 = const_antes_de_add(mS.group(2), "p2")
+    if cx0 is None or cy0 is None:
+        print("ERROR: setFlame sin constantes de suma reconocibles"); sys.exit(1)
+    ax0, ay0 = f32(cx0[2]), f32(cy0[2])
+    print("Anclaje actual: flameL = nitroX %+.4g, flameT = nitroY %+.4g, "
+          "setFlame = (l %+.4g, t %+.4g)" % (cL0, cT0, ax0, ay0))
+    print("Anclaje objetivo (carrera): flameL = nitroX %.4g, flameT = nitroY %.4g, "
+          "setFlame = (l %+.4g, t %+.4g)" % (C_L_OBJ, C_T_OBJ, S_X_OBJ, S_Y_OBJ))
+
+    ya = (abs(cL0 - C_L_OBJ) <= TOL and abs(cT0 - C_T_OBJ) <= TOL
+          and abs(ax0 - S_X_OBJ) <= TOL and abs(ay0 - S_Y_OBJ) <= TOL)
+    if ya:
+        print("El anclaje de carrera YA ESTA aplicado. Nada que hacer.")
+        return 0
+
+    # setFlame debe ser la inversa exacta de flameL/flameT; si no,
+    # el archivo trae algo raro y no se toca nada.
+    if abs(ax0 - (-cL0)) > TOL or abs(ay0 - (-cT0)) > TOL:
+        print("ERROR: setFlame NO es la inversa de flameL/flameT "
+              "(X %.4g vs %.4g, Y %.4g vs %.4g); no se toca nada."
+              % (ax0, -cL0, ay0, -cT0))
+        sys.exit(1)
+
+    if not os.path.exists(BAK):
+        shutil.copy2(P, BAK)
+        print("Respaldo:", BAK)
+
+    # ---------- flameL -> nitroX - 0.65 ----------
+    print("[1/3] flameL():")
+    body, cL_viejo, cL_nuevo = llevar_a_objetivo(mL.group(2), C_L_OBJ)
+    if body is None:
+        print("ERROR: flameL sin estructura reconocible"); sys.exit(1)
+    if abs(cL_nuevo - C_L_OBJ) > TOL:
+        print("ERROR: flameL quedo en %.4g, se esperaba %.4g" % (cL_nuevo, C_L_OBJ)); sys.exit(1)
+    txt = txt[:mL.start()] + mL.group(1) + body + mL.group(3) + txt[mL.end():]
+    print("OK [1/3] flameL(): neto %.4g -> %.4g" % (cL_viejo, cL_nuevo))
+
+    # ---------- flameT -> nitroY - 5.5 ----------
+    mT = metodo(txt, "flameT")
+    print("[2/3] flameT():")
+    body, cT_viejo, cT_nuevo = llevar_a_objetivo(mT.group(2), C_T_OBJ)
+    if body is None:
+        print("ERROR: flameT sin estructura reconocible"); sys.exit(1)
+    if abs(cT_nuevo - C_T_OBJ) > TOL:
+        print("ERROR: flameT quedo en %.4g, se esperaba %.4g" % (cT_nuevo, C_T_OBJ)); sys.exit(1)
+    txt = txt[:mT.start()] + mT.group(1) + body + mT.group(3) + txt[mT.end():]
+    print("OK [2/3] flameT(): neto %.4g -> %.4g" % (cT_viejo, cT_nuevo))
+
+    # ---------- setFlame -> (l + 0.65, t + 5.5) ----------
+    mS = metodo(txt, "setFlame")
+    body = mS.group(2)
+    cx = const_antes_de_add(body, "p1")
+    cy = const_antes_de_add(body, "p2")
+    if cx is None or cy is None:
+        print("ERROR: setFlame sin constantes de suma reconocibles"); sys.exit(1)
+    print("[3/3] setFlame(): X %.4g -> %.4g, Y %.4g -> %.4g" % (ax0, S_X_OBJ, ay0, S_Y_OBJ))
+    body = reemplazar_constante(body, cx[0], S_X_OBJ)
+    body = reemplazar_constante(body, cy[0], S_Y_OBJ)
+    txt = txt[:mS.start()] + mS.group(1) + body + mS.group(3) + txt[mS.end():]
+
+    # ---------- Verificacion final ----------
+    mL = metodo(txt, "flameL")
+    mT = metodo(txt, "flameT")
+    mS = metodo(txt, "setFlame")
+    cL_f, _ = neto(mL.group(2))
+    cT_f, _ = neto(mT.group(2))
+    cxf = const_antes_de_add(mS.group(2), "p1")
+    cyf = const_antes_de_add(mS.group(2), "p2")
+    axf, ayf = f32(cxf[2]), f32(cyf[2])
+    ok = (abs(cL_f - C_L_OBJ) <= TOL and abs(cT_f - C_T_OBJ) <= TOL
+          and abs(axf - S_X_OBJ) <= TOL and abs(ayf - S_Y_OBJ) <= TOL)
+    if not ok:
+        print("ERROR: verificacion final fallo: flameL %+.4g, flameT %+.4g, "
+              "setFlame (%+.4g, %+.4g)" % (cL_f, cT_f, axf, ayf))
+        print("No se escribio nada (el respaldo esta intacto).")
+        sys.exit(1)
+    # El fix del bbox debe seguir intacto.
+    if "nitroviewbbox" not in txt or "contentBbox" not in txt:
+        print("ERROR: el fix del bbox (nitroviewbbox/contentBbox) ya no esta; "
+              "no se escribio nada.")
+        sys.exit(1)
+    print("OK [3/3] setFlame(): (l %+.4g, t %+.4g)" % (axf, ayf))
+    print("Verificacion: anclaje final = carrera (%.4g, %.4g), "
+          "setFlame inversa exacta, fix del bbox intacto." % (cL_f, cT_f))
+
+    txt = ("# anclajecarrera: anclaje del juego (flameL=nitroX-0.65, "
+           "flameT=nitroY-5.5) 5 dic\n" + txt)
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print("ANCLAJE DE CARRERA APLICADO en", P)
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Prueba: auto CHIQUITO y auto TAMANO RX8; toca el escape en el")
+    print("NitroView y corre. En AMBOS la flama debe caer en el escape.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

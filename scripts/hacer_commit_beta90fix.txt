@@ -1,0 +1,222 @@
+#!/bin/bash
+# Commit beta 9.0 fix (7 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-9.0-fix/:
+#  - el APK construido (Drag Racing Extended beta 9.0 fix.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+#  - datos del telefono: cars_extra.bin, dealer_gears.txt y
+#    sublogos.txt (los creados viven ahi, no en el APK; si el
+#    telefono no esta conectado, se avisa y el commit sigue)
+# Reemplaza a la beta 9.0.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta90fix.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-9.0-fix"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 9.0 fix =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) respaldar datos del telefono (creados). No aborta si adb no esta.
+echo "== Datos del telefono (creados) =="
+adb pull /sdcard/addcars/cars_extra.bin "$RESPALDO/cars_extra.bin" \
+  && echo "cars_extra.bin: $(stat -c%s "$RESPALDO/cars_extra.bin") B" \
+  || echo "AVISO: no se pudo bajar cars_extra.bin (telefono no conectado?)"
+adb pull /sdcard/addcars/assets/dealer_gears.txt "$RESPALDO/dealer_gears.txt" \
+  && echo "dealer_gears.txt respaldado" \
+  || echo "AVISO: no se pudo bajar dealer_gears.txt"
+adb pull /sdcard/addcars/sublogos.txt "$RESPALDO/sublogos.txt" \
+  && echo "sublogos.txt respaldado" \
+  || echo "AVISO: no se pudo bajar sublogos.txt (puede no existir todavia)"
+# 5) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 9.0 fix (7 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos
+originales. Reemplaza a la beta 9.0. Base: beta 9.0 + arreglo del tuner
+(leer marchas del registro) + arreglo de las marchas del Jetta VR6 Mk4.
+
+LO NUEVO DESDE LA BETA 9.0:
+
+1) ARREGLO DEL TUNER: LEER MARCHAS DEL REGISTRO (7 dic 09:28 - 09:45,
+   INSTALADO Y VERIFICADO EN JUEGO).
+   - Bug reportado por Melissa: al abrir el tuner de un generado SIN
+     linea guardada, heredaba la final y la 1a, pero las marchas 2+
+     quedaban hasta abajo (en 0); habia que mover cada slider a mano.
+     Al reabrir un auto CON linea buena (Viper, Supra), los sliders
+     salian bien.
+   - Diagnostico: el loop de GenTuner.show pone cada slider desde
+     tunerGears[v3]; valueToProgress y el listener GenTuner$1 estan
+     bien; DealerGears.load() parsea bien. El dato ya llega en ceros:
+     readFromCar lee la final con getFinalDrive() (bien) pero las
+     marchas con getTransmissionNumbers() del Car vivo, que en el
+     concesionario NO devuelve las marchas del generado.
+   - Fix (solo DealerGears.java, marca tuner_leer_registro):
+     metodo nuevo readGearsFromRecord(name) que parsea
+     /sdcard/addcars/cars_extra.bin, busca el registro por nombre
+     exacto o normalizado y devuelve sus marchas (sin la final).
+     readFromCar: final de getFinalDrive(), marchas del registro;
+     si el registro falla o trae una marcha < 0.5, fallback a
+     getTransmissionNumbers(); si todo falla, null como antes.
+     saveFromCar: ademas de guardar la linea base cuando no hay,
+     REPARA lineas malas ya guardadas (alguna marcha < 0.5) con
+     una lectura fresca del registro; las lineas buenas NO se
+     tocan.
+   - No se toca GenTuner.smali, ni applyToCar/applyToSetting, ni
+     el formato de dealer_gears.txt.
+   - Instalado 09:44 PERFECTO (anclas OK con el codigo vivo,
+     1 clase, respaldo .antes_tuner_registro). Build FIRMA_OK
+     09:44 (APK 52,043,753 B), install Success 774 ms 09:45.
+   - Instalador: instalar_tuner_leer_registro.txt.
+
+2) JETTA VR6 MK4: CREADO Y MARCHAS ARREGLADAS (7 dic 09:48 - 10:06,
+   VERIFICADO EN JUEGO).
+   - Specs: VR6 2.8L 24v, 200 hp @ 6,200 rpm, 270 Nm @ 3,200 rpm,
+     manual 5 vel., FWD, 1,455 kg, 0-100 en 7.4 s, maxima 235
+     km/h. Para el juego: 200 hp, 1,455 kg, FWD, 5 marchas.
+     Tamano Impreza P1, curva BMW E36, adherencia 2.0
+     (recomendacion).
+   - Plantilla automatica: RX8 (Mazda_RX8, idx 7). El Jetta se
+     creo con 5 marchas y el RX8 tiene 6, asi que CarBuilder uso
+     la formula geometrica.
+   - EL TUNER MOSTRO EL BUG EN VIVO (captura 09:50, sin mover
+     nada): final 4.78, 1a 3.82, 2a 0.79, 3a 0.16, 4a 0.03,
+     5a 0.01. El arreglo del tuner LEIA BIEN, pero el REGISTRO
+     ya traia las marchas malas (ver_marchas.txt 09:53:
+     3.8150, 0.7870, 0.1624, 0.0335, 0.0069). Progresion
+     geometrica exacta con paso ~4.847x. O sea: bug de CREACION,
+     no del tuner.
+   - Causa (CarBuilder.build): si marchas pedidas != marchas de
+     la plantilla, marcha[i] = g1 * (gN/g1)^(i/(n-1)). Con
+     g1=3.815 y gN=0.787 (1a y ultima del RX8) la formula
+     CORRECTA da [3.815, 2.573, 1.733, 1.169, 0.787]. Pero el
+     Jetta salio [3.815, 0.787, 0.1624, 0.0335, 0.0069], que
+     es EXACTAMENTE la formula SIN dividir el exponente
+     (exponente i). El RX8 real tiene marchas
+     [3.815, 2.26, 1.64, 1.259, 1.0, 0.787] y m=16 curvas;
+     el float 0.0069 NO existe en su registro (verificado con
+     ver_rx8_floats.txt). Y el smali vivo en dec_totalfix SI
+     tiene la division (div-double, linea 416). CONTRADICCION:
+     el smali en dec_totalfix trae la division, pero el APK
+     instalado se comporto como si no la tuviera. Conclusion
+     practica: el CarBuilder del APK instalado es viejo (sin
+     division).
+   - ARREGLO DEL JETTA (fijar_marchas_jetta.txt, 10:03):
+     reescribe en sitio las 5 marchas del Jetta en
+     cars_extra.bin a las correctas [3.815, 2.5711, 1.7327,
+     1.1678, 0.787] (geometricas RX8 1a-ultima), con respaldo.
+     Hay que cerrar el juego antes y reabrir despues.
+     VERIFICADO EN JUEGO 10:06 (captura): tuner del Jetta
+     muestra final 4.78, 1a 3.82, 2a 2.57, 3a 1.73, 4a 1.17,
+     5a 0.79. Melissa: "Arreglado".
+   - PENDIENTE: crear un auto de prueba con el APK actual y
+     verificar sus marchas. Si salen bien, el CarBuilder ya
+     esta bueno; si salen en picada otra vez, hay que
+     recompilar CarBuilder.java desde el fuente (el fuente de
+     la VM, user/files/CarBuilder.java, SI trae la division).
+   - Scripts: ver_marchas.txt, ver_marchas_todo.txt,
+     ver_rx8_floats.txt, fijar_marchas_jetta.txt.
+
+3) AUTOS CREADOS EN ESTA VERSION (viven en cars_extra.bin del
+   telefono, NO en el APK; su estado se respalda en este commit
+   en cars_extra.bin, dealer_gears.txt y sublogos.txt).
+   - Viper SRT10 ACR: 600 hp, 1,535 kg, RWD, 6 marchas. Linea
+     buena: 3.08, 2.2, 1.6475, 1.2605, 1.0534999, 0.8735,
+     0.76100004; nitro 9000 ms; mejoras 5,5,5,5,5,5.
+   - Supra V12 Smokey Nagata (Top Secret): 930 hp, ~1,550 kg,
+     RWD, 6 marchas, sub-logo Top Secret. Linea buena: 2.741,
+     2.875, 1.985, 1.5395, 1.2785001, 0.9635, 0.7745;
+     nitro 6000 ms; mejoras 2,2,2,3,3,5.
+   - Jetta VR6 24v Mk4: 200 hp, 1,455 kg, FWD, 5 marchas
+     (marchas arregladas, ver punto 2). Sin linea guardada
+     todavia (el tuner ahora lee sus marchas del registro).
+   - OJO: la linea guardada (dealer_gears.txt) manda sobre el
+     registro en tuner y carrera, por eso el Viper y el Supra
+     andan bien aunque su registro pueda traer las marchas
+     malas del bug de creacion. Conviene revisar sus registros
+     con ver_marchas.txt sin filtro y, si estan malos,
+     fijarlos igual que el Jetta.
+
+4) GOLF GTI CLUBSPORT S 2016 (SPECS ENTREGADAS 7 dic 10:11,
+   TODAVIA NO CREADO).
+   - 2.0L TSI turbo, 310 hp @ 5,800-6,500 rpm, 380 Nm @
+     1,700-5,300 rpm, manual 6 vel., FWD, 1,360 kg
+     (1,285 kg en seco DIN), 0-100 en 5.8 s, maxima 265 km/h
+     (sin limitar), Nürburgring 7:49.21 (record FWD en su
+     momento). Solo 400 unidades, biplaza.
+   - Para el juego: 310 hp, 1,360 kg, FWD, 6 marchas.
+
+LO QUE YA TRAIA LA BETA 9.0 (7 dic 09:28, detalle en
+respaldo/beta-9.0/cambios.txt):
+   - Sub-logos por auto (17 autos, 14 imagenes, formula
+     140x100): RAM, Corvette, Mustang, Shelby, SVT, Viper,
+     SRT, Nismo, AMG, Bowler, Brabus, Hamann, NovitecRosso,
+     9FF. En concesionario, garage y ofertas. Faltan lobby
+     de carrera y lista chica.
+   - Renombre de los 110 originales (77 autos: 76 visibles
+     + 6 logos; casillas Alfa Romeo / Aston Martin /
+     Mercedes Benz; internos intactos; prueba de fuego
+     superada 7 dic 07:36).
+   - Sub-logo en el generador (SubLogoPicker: 14 horneados +
+     externos de /sdcard/addlogo/, con procesado
+     processLogo; el Supra V12 ya usa Top Secret).
+   - Bajar PNG 5px al crear (CarImages.create + BajarPng:
+     d1y/d2y/d3y/nitroY +5; verificado en juego 09:21).
+   - Sonido One-77 (mid 5 -> 18) y Tuatara (mid 16 -> 2).
+   - GarageSeed LIMPIO (110 originales en el garage).
+   - Editor post-creacion Fases 1-6 + GUARDAR fix1/fix2.
+   - Tamano resuelto, simplificacion de la creacion, APK
+     LIMPIO con 110 originales, fix precio 0, fix lienzo
+     sin desfase, pantalla gris resuelta, logos Pronello y
+     Puma dentro del APK, CurvePicker, auto-plantilla sin
+     creados, generador 1-10 marchas.
+
+PENDIENTES (no en este commit):
+   - Verificar el CarBuilder con un auto de prueba (ver
+     punto 2). Si el bug sigue, recompilar CarBuilder.java
+     desde el fuente o parchear el smali vivo.
+   - Revisar y fijar las marchas del registro del Viper y
+     el Supra (ver_marchas.txt sin filtro); sus lineas
+     guardadas estan bien, pero el registro puede estar mal.
+   - Parche CarBuilder al crear para que el registro use
+     frontWheelY (hoy los creados salen con Y1=Y2).
+   - Horneados editables (editar un horneado desde el
+     editor).
+   - Curva auto-seleccionada por el lienzo.
+   - Sub-logos en RaceLobbyView (lobby de carrera) y
+     CarListPanel (lista chica): hoy muestran el logo de
+     marca.
+   - Boton SUB-LOGO en el editor para creados existentes.
+     Al hornear un creado con sub-logo, habra que hornear
+     tambien su imagen y su entrada del mapa.
+   - Verificar en juego el sonido del One-77 y el Tuatara
+     en carrera.
+   - Verificar detallado del renombre: casillas Alfa Romeo
+     / Aston Martin / Mercedes Benz, desaparicion de
+     AR/AM/MB, los 17 sub-logos y garage con 110 (solo
+     consta que sobrevivio a la instalacion limpia).
+   - Vigilar Brabus (se usa el Brabus.png del juego, no el
+     de Melissa) y los wordmarks bajos SRT/Nismo/AMG y el
+     9FF.
+   - Re-crear los autos frescos en la limpia (Golf
+     Clubsport S, VUHL 05, XTR, Pronello, Puma, Jesko,
+     Regera, Koenigsegg, Monte Carlo, Golf GTI 24/Mk1,
+     Mastretta MXT) con precio y nivel bien.
+   - Colgado de la carga de carrera con creados
+     (diagnostico diagnosticar_carga_carrera.txt, sin
+     correr).
+   - Verificaciones de la Fase 4 del editor: recentrado
+     automatico, segundo GUARDAR "Sin cambios", RUEDA F y
+     RUEDAS tras el fix2.
+   - Probar el limite de autos comprados para una
+     coleccion futura mayor que 110.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 9.0 FIX LISTO en $RESPALDO"
+ls -la "$RESPALDO"

@@ -1,0 +1,67 @@
+DISEÑO — TUNER PROPIO PARA AUTOS GENERADOS (TotalFix, 2 dic 2026)
+================================================================
+Motivo: el tuner original ya no funciona para los generados (llegó a su
+límite: array de 9 huecos en TuningView que se rompe con 8 marchas,
+carType con signo, y todo pasa por el garage / lista de comprados, que es
+lo que rompe el juego al reabrir). En vez de parcharlo, se hace un tuner
+nuevo, independiente, SOLO para generados, que vive en el concesionario
+y nunca baja al garage.
+
+Lo que lleva (pedido de Melissa, 2 dic 15:56):
+  1) NITRO — nivel de nitro (el boost).
+  2) RELACIONES DE CAMBIO — relación final + cada marcha (AJUSTES).
+  3) CARRERAS DE PRUEBA — como las del tuner original, desde el tuner nuevo.
+     RETO: el canal para montar la carrera de prueba.
+
+Piezas (en orden):
+  A) GUARDAR LAS RELACIONES (este paso).
+     - DealerGears.java (nuevo, Java pura, sin refs al juego).
+     - Clave = NOMBRE INTERNO del auto (05_RR, Golf_GTI_17...), no carType
+       posicional (cambia al agregar/borrar creados).
+     - Archivo: /sdcard/addcars/assets/dealer_gears.txt (rutas ORIGINALES).
+     - Formato: nombre:final,g1,g2,...  (final = diferencial, luego marchas).
+     - leer_relaciones.txt: saca las marchas actuales de un creado desde
+       cars_extra.bin (línea base de MARCHAS).
+     - API MAPEADA (TuningView.smali, dec_totalfix, 2 dic 16:00):
+       Car: getFinalDrive()F / setFinalDrive(F)V,
+            getTransmissionNumbers()[F / setTransmissionNumbers([F)V,
+            setNitroDuration(I)V (el nitro del tuner es una DURACIÓN, int).
+       PlayerCarSetting: setFinalDrive(F)V / setTransmission([F)V.
+     - La relación FINAL no está en la lista de marchas del registro; es
+       un campo del Car en vivo. La línea base de la final se captura en
+       vivo con DealerGears.saveFromCar(car, nombre) al abrir el tuner
+       por primera vez para ese auto (lee getFinalDrive + getTransmissionNumbers).
+     - DealerGears ya trae: readFromCar, applyToCar, applyToSetting,
+       saveFromCar (todo por reflexión).
+  B) APLICAR LAS RELACIONES.
+     - DealerGears.applyToCar(car, nombre): pone las relaciones guardadas
+       en la transmisión del Car por reflexión.
+     - Requiere mapear los métodos de transmisión (TuningView.smali y
+       Car.smali de dec_totalfix).
+  C) UI DEL TUNER NUEVO.
+     - Pantalla propia (clase nueva, ej. GenTuner) con sliders para final
+       + cada marcha + nivel de nitro.
+     - Se abre desde el concesionario (CarLotView) solo para generados.
+     - Al mover un slider se guarda en dealer_gears.txt al momento.
+  D) CARRERA DE PRUEBA (el reto).
+     - Al picar "Probar", armar un PlayerCarSetting FLOTANTE del generado
+       (como el parche 5 de MEJORAS SIN GARAGE): CarModelData.getCar +
+       new PlayerCarSetting(car, tipo) + applyStored (mejoras) +
+       DealerGears.applyToCar (relaciones) + nitro.
+     - Ese flotante se deja como seleccionado y se abre la carrera
+       (ModeSelectionView / RaceView) sin meter el auto al garage.
+     - La carrera lo usa como seleccionado; al salir, el auto sigue en
+       el concesionario (nunca entró a comprados).
+  E) NITRO.
+     - El nivel de nitro es parte de las mejoras (DealerUpgrades) y/o de
+       la transmisión del tuner (slot 0 del array original). Definir si el
+       nivel vive en dealer_upgrades.txt o en dealer_gears.txt junto a
+       las marchas. La POSICIÓN de la flama ya está en el registro
+       (nitroX/nitroY) y no se toca aquí.
+
+Notas:
+  - TotalFix NO trae DealerUpgrades (eso era ext10). Si el tuner nuevo
+    necesita guardar niveles de mejora, hay que portar DealerUpgrades
+    (o su idea) a las rutas originales /sdcard/addcars/.
+  - No tocar el tuner original: sigue para los autos originales.
+  - El tuner nuevo solo se ofrece para generados (los de cars_extra.bin).

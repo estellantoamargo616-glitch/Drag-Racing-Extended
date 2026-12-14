@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+EXTENSION DEL GENERADOR A 1-10 MARCHAS (4 dic).
+Antes el generador solo dejaba elegir de 3 a 8 marchas. Ahora
+de 1 (direct drive, como el Regera) a 10 (LST del Jesko y
+futuros trailers). Son 4 cambios:
+ 1) CarForm.smali: etiqueta "Marchas (3 - 8)" -> "Marchas (1 - 10)".
+ 2) CarForm$5.smali: validacion del formulario, min 3 -> 1 y
+    max 8 -> 10 (v11 = marchas; si no, "Valores fuera de rango").
+ 3) CarBuilder.smali: validacion del builder, min 3 -> 1 y
+    max 8 -> 10 (si no, devuelve null y no se crea el auto).
+ 4) CarBuilder.smali: guarda para 1 marcha. El bucle interpola
+    con i/(marchas-1); con 1 marcha eso es 0/0 = NaN y la unica
+    relacion saldria NaN. Si marchas-1 es 0 se usa 1, asi el
+    exponente es 0, pow = 1 y la marcha queda en g1 (la 1a de
+    la plantilla), como debe ser.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_marchas_1a10.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys
+
+PARCHES = [
+    ("dec_totalfix/smali_classes5/com/mod/CarForm.smali",
+     '    const-string v2, "Marchas (3 - 8)"',
+     '    const-string v2, "Marchas (1 - 10)"',
+     "etiqueta Marchas (1 - 10)"),
+    ("dec_totalfix/smali_classes5/com/mod/CarForm$5.smali",
+     """    const/4 v5, 0x3
+
+    if-lt v11, v5, :cond_17
+
+    const/16 v5, 0x8
+
+    if-gt v11, v5, :cond_17""",
+     """    const/4 v5, 0x1
+
+    if-lt v11, v5, :cond_17
+
+    const/16 v5, 0xa
+
+    if-gt v11, v5, :cond_17""",
+     "validacion formulario 1-10"),
+    ("dec_totalfix/smali_classes5/com/mod/CarBuilder.smali",
+     """    const/4 v7, 0x3
+
+    if-lt v1, v7, :cond_b
+
+    const/16 v8, 0x8
+
+    if-gt v1, v8, :cond_b""",
+     """    const/4 v7, 0x1
+
+    if-lt v1, v7, :cond_b
+
+    const/16 v8, 0xa
+
+    if-gt v1, v8, :cond_b""",
+     "validacion builder 1-10"),
+    ("dec_totalfix/smali_classes5/com/mod/CarBuilder.smali",
+     """    add-int/lit8 v12, v1, -0x1
+
+    int-to-double v1, v12""",
+     """    add-int/lit8 v12, v1, -0x1
+
+    if-nez v12, :gears1_fix
+
+    int-to-double v1, v12
+
+    goto :gears1_done
+
+    :gears1_fix
+    const/4 v12, 0x1
+
+    int-to-double v1, v12
+
+    :gears1_done""",
+     "guarda 1 marcha (marchas-1 = 0 -> 1)"),
+]
+
+print("== Extension generador 1-10 marchas ==")
+todo_ok = True
+for ruta, ancla, nuevo, nombre in PARCHES:
+    if not os.path.exists(ruta):
+        print(f"ERROR: no esta {ruta}"); todo_ok = False; continue
+    bak = ruta + ".antes_marchas1a10"
+    with open(ruta, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    if nuevo in txt:
+        print(f"  YA ESTABA: {nombre}")
+        continue
+    n = txt.count(ancla)
+    if n != 1:
+        print(f"ERROR: ancla de '{nombre}' aparece {n} veces en {ruta} (se esperaba 1)")
+        print("  No se toca nada de ese parche.")
+        todo_ok = False
+        continue
+    if not os.path.exists(bak):
+        with open(bak, "w", encoding="utf-8", errors="replace") as f:
+            f.write(txt)
+        print(f"  backup {bak}")
+    txt = txt.replace(ancla, nuevo, 1)
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print(f"  OK: {nombre}")
+
+if todo_ok:
+    print("LISTO. Ahora: construir e instalar.")
+else:
+    print("HUBO ERRORES: revisa lo de arriba antes de construir.")
+    sys.exit(1)

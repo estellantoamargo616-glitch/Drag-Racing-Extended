@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GUARDA NITRO (4 dic).
+Causa: Car.getPowerBonus() es efectos[2]*3000/nitroTime. Si el
+nitroTime es 0 (una linea #nitro:0 en dealer_gears.txt, como le
+paso al Regera), el bono es infinito y al prender el nitro la
+potencia se va al infinito y la carrera termina de inmediato.
+Este parche pone un guarda en el juego: si nitroTime es 0, usa
+3000 ms (lo normal del juego) en vez de dividir entre cero.
+Vale para TODOS los autos, venga el 0 de donde venga.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_nitro_guard.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/game/Car.smali"
+BAK = P + ".antes_nitroguard"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+if "nitro_time_ok" in txt:
+    print("YA ESTABA APLICADO en Car.smali, no se toca nada")
+    sys.exit(0)
+
+if not os.path.exists(BAK):
+    with open(BAK, "w", encoding="utf-8", errors="replace") as f:
+        f.write(txt)
+    print("  OK backup", BAK)
+
+ancla = """    iget v1, p0, Lcom/creativemobile/engine/game/Car;->nitroTime:I
+
+    int-to-float v1, v1
+
+    div-float/2addr v0, v1
+
+    return v0"""
+if ancla not in txt:
+    print("ERROR: no se halló getPowerBonus en Car.smali")
+    print("El juego cambió de forma; no se toca nada.")
+    sys.exit(1)
+
+nuevo = """    iget v1, p0, Lcom/creativemobile/engine/game/Car;->nitroTime:I
+
+    if-nez v1, :nitro_time_ok
+
+    const v1, 0x453b8000    # 3000.0f
+
+    goto :nitro_time_done
+
+    :nitro_time_ok
+    int-to-float v1, v1
+
+    :nitro_time_done
+    div-float/2addr v0, v1
+
+    return v0"""
+txt = txt.replace(ancla, nuevo, 1)
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("OK: getPowerBonus ya no divide entre cero (nitroTime 0 -> 3000 ms)")
+print("Construye e instala")

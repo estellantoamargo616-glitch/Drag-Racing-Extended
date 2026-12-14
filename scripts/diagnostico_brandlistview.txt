@@ -1,0 +1,387 @@
+DIAGNOSTICO BrandListView (Fase 1 editor post-creacion)
+archivo: dec_totalfix/smali_classes2/com/creativemobile/engine/view/BrandListView.smali
+lineas totales: 1527
+
+== ancla Creator.tap ==
+invocaciones de Creator;->tap(: 1
+  linea 1259: invoke-static {v1}, Lcom/mod/Creator;->tap(Landroid/content/Context;)V
+
+== metodo que contiene el tap ==
+firma: .method public touchUp(Lcm/graphics/EngineInterface;FF)V
+lineas 1217-1526 (.locals: .locals 7)
+
+  1217: .method public touchUp(Lcm/graphics/EngineInterface;FF)V
+  1218:     .locals 7
+  1219: 
+  1220:     iget-boolean v0, p0, Lcom/creativemobile/engine/view/BrandListView;->mMoved:Z
+  1221: 
+  1222:     const/4 v1, 0x0
+  1223: 
+  1224:     iput-boolean v1, p0, Lcom/creativemobile/engine/view/BrandListView;->mPressed:Z
+  1225: 
+  1226:     iput-boolean v1, p0, Lcom/creativemobile/engine/view/BrandListView;->mMoved:Z
+  1227: 
+  1228:     if-eqz v0, :cond_0
+  1229: 
+  1230:     return-void
+  1231: 
+  1232:     :cond_0
+  1233:     iget-boolean v1, p0, Lcom/creativemobile/engine/view/BrandListView;->isWorldCarRecords:Z
+  1234: 
+  1235:     if-nez v1, :cond_1
+  1236: 
+  1237:     const-string v1, "frameCREAR"
+  1238: 
+  1239:     invoke-virtual {p1, v1}, Lcm/graphics/EngineInterface;->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;
+  1240: 
+  1241:     move-result-object v1
+  1242: 
+  1243:     if-eqz v1, :cond_1
+  1244: 
+  1245:     const/high16 v2, 0x41a00000    # 20.0f
+  1246: 
+  1247:     invoke-interface {v1, p2, p3, v2}, Lcm/graphics/ISprite;->touchedIn(FFF)Z
+  1248: 
+  1249:     move-result v1
+  1250: 
+  1251:     if-eqz v1, :cond_1
+  1252: 
+  1253:     const/16 v1, 0xb
+  1254: 
+  1255:     invoke-static {v1}, Lcom/creativemobile/engine/SoundManager;->playSound(I)V
+  1256: 
+  1257:     sget-object v1, Lcom/creativemobile/DragRacing/menus/MainMenu;->instance:Lcom/creativemobile/DragRacing/menus/MainMenu;
+  1258: 
+  1259:     invoke-static {v1}, Lcom/mod/Creator;->tap(Landroid/content/Context;)V
+  1260: 
+  1261:     return-void
+  1262: 
+  1263:     .line 168
+  1264:     :cond_1
+  1265:     const-class v0, Lcom/creativemobile/engine/view/BrandListView;
+  1266: 
+  1267:     const-string v1, "frameALL"
+  1268: 
+  1269:     invoke-virtual {p1, v1}, Lcm/graphics/EngineInterface;->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;
+  1270: 
+  1271:     move-result-object v1
+  1272: 
+  1273:     const/high16 v2, 0x41a00000    # 20.0f
+  1274: 
+  1275:     invoke-interface {v1, p2, p3, v2}, Lcm/graphics/ISprite;->touchedIn(FFF)Z
+  1276: 
+  1277:     move-result v1
+  1278: 
+  1279:     const/16 v3, 0xb
+  1280: 
+  1281:     const/4 v4, 0x0
+  1282: 
+  1283:     if-eqz v1, :cond_3
+  1284: 
+  1285:     .line 169
+  1286:     invoke-static {v3}, Lcom/creativemobile/engine/SoundManager;->playSound(I)V
+  1287: 
+  1288:     .line 170
+  1289:     iget-boolean p1, p0, Lcom/creativemobile/engine/view/BrandListView;->isWorldCarRecords:Z
+  1290: 
+  1291:     const/4 p2, 0x0
+  1292: 
+  1293:     if-eqz p1, :cond_2
+  1294: 
+  1295:     .line 171
+  1296:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1297: 
+  1298:     new-instance p3, Lcom/creativemobile/engine/view/RaceRecordsCarsView;
+  1299: 
+  1300:     invoke-direct {p3, p2}, Lcom/creativemobile/engine/view/RaceRecordsCarsView;-><init>(Ljava/lang/String;)V
+  1301: 
+  1302:     invoke-interface {p1, p3, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1303: 
+  1304:     goto :goto_0
+  1305: 
+  1306:     .line 173
+  1307:     :cond_2
+  1308:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1309: 
+  1310:     new-instance p3, Lcom/creativemobile/engine/view/CarLotView;
+  1311: 
+  1312:     invoke-direct {p3, p2, p1}, Lcom/creativemobile/engine/view/CarLotView;-><init>(Ljava/lang/String;Lcom/creativemobile/engine/ViewListener;)V
+  1313: 
+  1314:     invoke-virtual {p3, v0}, Lcom/creativemobile/engine/view/CarLotView;->setNextScreen(Ljava/lang/Class;)Lcom/creativemobile/engine/view/CarLotView;
+  1315: 
+  1316:     move-result-object p2
+  1317: 
+  1318:     invoke-interface {p1, p2, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1319: 
+  1320:     :goto_0
+  1321:     return-void
+  1322: 
+  1323:     :cond_3
+  1324:     const-string v1, "frameClassic"
+  1325: 
+  1326:     .line 176
+  1327:     invoke-virtual {p1, v1}, Lcm/graphics/EngineInterface;->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;
+  1328: 
+  1329:     move-result-object v1
+  1330: 
+  1331:     invoke-interface {v1, p2, p3, v2}, Lcm/graphics/ISprite;->touchedIn(FFF)Z
+  1332: 
+  1333:     move-result v1
+  1334: 
+  1335:     if-eqz v1, :cond_5
+  1336: 
+  1337:     .line 177
+  1338:     invoke-static {v3}, Lcom/creativemobile/engine/SoundManager;->playSound(I)V
+  1339: 
+  1340:     .line 178
+  1341:     iget-boolean p1, p0, Lcom/creativemobile/engine/view/BrandListView;->isWorldCarRecords:Z
+  1342: 
+  1343:     const-string p2, "trackMode0"
+  1344: 
+  1345:     if-eqz p1, :cond_4
+  1346: 
+  1347:     .line 179
+  1348:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1349: 
+  1350:     new-instance p3, Lcom/creativemobile/engine/view/RaceRecordsCarsView;
+  1351: 
+  1352:     invoke-direct {p3, p2}, Lcom/creativemobile/engine/view/RaceRecordsCarsView;-><init>(Ljava/lang/String;)V
+  1353: 
+  1354:     invoke-interface {p1, p3, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1355: 
+  1356:     goto :goto_1
+  1357: 
+  1358:     .line 181
+  1359:     :cond_4
+  1360:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1361: 
+  1362:     new-instance p3, Lcom/creativemobile/engine/view/CarLotView;
+  1363: 
+  1364:     invoke-direct {p3, p2, p1}, Lcom/creativemobile/engine/view/CarLotView;-><init>(Ljava/lang/String;Lcom/creativemobile/engine/ViewListener;)V
+  1365: 
+  1366:     invoke-virtual {p3, v0}, Lcom/creativemobile/engine/view/CarLotView;->setNextScreen(Ljava/lang/Class;)Lcom/creativemobile/engine/view/CarLotView;
+  1367: 
+  1368:     move-result-object p2
+  1369: 
+  1370:     invoke-interface {p1, p2, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1371: 
+  1372:     :goto_1
+  1373:     return-void
+  1374: 
+  1375:     :cond_5
+  1376:     const-string v1, "frame4x4"
+  1377: 
+  1378:     .line 184
+  1379:     invoke-virtual {p1, v1}, Lcm/graphics/EngineInterface;->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;
+  1380: 
+  1381:     move-result-object v1
+  1382: 
+  1383:     invoke-interface {v1, p2, p3, v2}, Lcm/graphics/ISprite;->touchedIn(FFF)Z
+  1384: 
+  1385:     move-result v1
+  1386: 
+  1387:     if-eqz v1, :cond_7
+  1388: 
+  1389:     .line 185
+  1390:     invoke-static {v3}, Lcom/creativemobile/engine/SoundManager;->playSound(I)V
+  1391: 
+  1392:     .line 186
+  1393:     iget-boolean p1, p0, Lcom/creativemobile/engine/view/BrandListView;->isWorldCarRecords:Z
+  1394: 
+  1395:     const-string p2, "trackMode1"
+  1396: 
+  1397:     if-eqz p1, :cond_6
+  1398: 
+  1399:     .line 187
+  1400:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1401: 
+  1402:     new-instance p3, Lcom/creativemobile/engine/view/RaceRecordsCarsView;
+  1403: 
+  1404:     invoke-direct {p3, p2}, Lcom/creativemobile/engine/view/RaceRecordsCarsView;-><init>(Ljava/lang/String;)V
+  1405: 
+  1406:     invoke-interface {p1, p3, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1407: 
+  1408:     goto :goto_2
+  1409: 
+  1410:     .line 189
+  1411:     :cond_6
+  1412:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1413: 
+  1414:     new-instance p3, Lcom/creativemobile/engine/view/CarLotView;
+  1415: 
+  1416:     invoke-direct {p3, p2, p1}, Lcom/creativemobile/engine/view/CarLotView;-><init>(Ljava/lang/String;Lcom/creativemobile/engine/ViewListener;)V
+  1417: 
+  1418:     invoke-virtual {p3, v0}, Lcom/creativemobile/engine/view/CarLotView;->setNextScreen(Ljava/lang/Class;)Lcom/creativemobile/engine/view/CarLotView;
+  1419: 
+  1420:     move-result-object p2
+  1421: 
+  1422:     invoke-interface {p1, p2, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1423: 
+  1424:     :goto_2
+  1425:     return-void
+  1426: 
+  1427:     :cond_7
+  1428:     const/4 v1, 0x0
+  1429: 
+  1430:     .line 192
+  1431:     :goto_3
+  1432:     iget-object v5, p0, Lcom/creativemobile/engine/view/BrandListView;->mBrands:Ljava/util/ArrayList;
+  1433: 
+  1434:     invoke-virtual {v5}, Ljava/util/ArrayList;->size()I
+  1435: 
+  1436:     move-result v5
+  1437: 
+  1438:     if-ge v1, v5, :cond_a
+  1439: 
+  1440:     .line 193
+  1441:     new-instance v5, Ljava/lang/StringBuilder;
+  1442: 
+  1443:     invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
+  1444: 
+  1445:     const-string v6, "frame"
+  1446: 
+  1447:     invoke-virtual {v5, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+  1448: 
+  1449:     invoke-virtual {v5, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+  1450: 
+  1451:     invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+  1452: 
+  1453:     move-result-object v5
+  1454: 
+  1455:     invoke-virtual {p1, v5}, Lcm/graphics/EngineInterface;->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;
+  1456: 
+  1457:     move-result-object v5
+  1458: 
+  1459:     invoke-interface {v5, p2, p3, v2}, Lcm/graphics/ISprite;->touchedIn(FFF)Z
+  1460: 
+  1461:     move-result v5
+  1462: 
+  1463:     if-eqz v5, :cond_9
+  1464: 
+  1465:     .line 194
+  1466:     invoke-static {v3}, Lcom/creativemobile/engine/SoundManager;->playSound(I)V
+  1467: 
+  1468:     .line 195
+  1469:     iget-boolean p1, p0, Lcom/creativemobile/engine/view/BrandListView;->isWorldCarRecords:Z
+  1470: 
+  1471:     if-eqz p1, :cond_8
+  1472: 
+  1473:     .line 196
+  1474:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1475: 
+  1476:     new-instance p2, Lcom/creativemobile/engine/view/RaceRecordsCarsView;
+  1477: 
+  1478:     iget-object p3, p0, Lcom/creativemobile/engine/view/BrandListView;->mBrands:Ljava/util/ArrayList;
+  1479: 
+  1480:     invoke-virtual {p3, v1}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+  1481: 
+  1482:     move-result-object p3
+  1483: 
+  1484:     check-cast p3, Ljava/lang/String;
+  1485: 
+  1486:     invoke-direct {p2, p3}, Lcom/creativemobile/engine/view/RaceRecordsCarsView;-><init>(Ljava/lang/String;)V
+  1487: 
+  1488:     invoke-interface {p1, p2, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1489: 
+  1490:     goto :goto_4
+  1491: 
+  1492:     .line 198
+  1493:     :cond_8
+  1494:     iget-object p1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1495: 
+  1496:     new-instance p2, Lcom/creativemobile/engine/view/CarLotView;
+  1497: 
+  1498:     iget-object p3, p0, Lcom/creativemobile/engine/view/BrandListView;->mBrands:Ljava/util/ArrayList;
+  1499: 
+  1500:     invoke-virtual {p3, v1}, Ljava/util/ArrayList;->get(I)Ljava/lang/Object;
+  1501: 
+  1502:     move-result-object p3
+  1503: 
+  1504:     check-cast p3, Ljava/lang/String;
+  1505: 
+  1506:     iget-object v1, p0, Lcom/creativemobile/engine/view/BrandListView;->mListener:Lcom/creativemobile/engine/ViewListener;
+  1507: 
+  1508:     invoke-direct {p2, p3, v1}, Lcom/creativemobile/engine/view/CarLotView;-><init>(Ljava/lang/String;Lcom/creativemobile/engine/ViewListener;)V
+  1509: 
+  1510:     invoke-virtual {p2, v0}, Lcom/creativemobile/engine/view/CarLotView;->setNextScreen(Ljava/lang/Class;)Lcom/creativemobile/engine/view/CarLotView;
+  1511: 
+  1512:     move-result-object p2
+  1513: 
+  1514:     invoke-interface {p1, p2, v4}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+  1515: 
+  1516:     :goto_4
+  1517:     return-void
+  1518: 
+  1519:     :cond_9
+  1520:     add-int/lit8 v1, v1, 0x1
+  1521: 
+  1522:     goto :goto_3
+  1523: 
+  1524:     :cond_a
+  1525:     return-void
+  1526: .end method
+
+== const-string del archivo ==
+  linea 173: ""
+  linea 219: "frame"  <-- frame/crear/edit
+  linea 286: "graphics/logos/"  <-- frame/crear/edit
+  linea 292: ".png"
+  linea 747: "shop_bg"
+  linea 749: "graphics/garage/shop.jpg"
+  linea 755: "background"
+  linea 783: "rvTint"
+  linea 852: "Jaguar"
+  linea 952: "frame"  <-- frame/crear/edit
+  linea 954: "graphics/garage/frame.png"  <-- frame/crear/edit
+  linea 961: "frameHL"  <-- frame/crear/edit
+  linea 963: "graphics/garage/frame_hl.png"  <-- frame/crear/edit
+  linea 980: ""
+  linea 990: "frameALL"  <-- frame/crear/edit
+  linea 1019: "frameClassic"  <-- frame/crear/edit
+  linea 1040: "4x4"
+  linea 1042: "frame4x4"  <-- frame/crear/edit
+  linea 1133: "CREAR AUTO"  <-- frame/crear/edit
+  linea 1135: ""
+  linea 1137: "frameCREAR"  <-- frame/crear/edit
+  linea 1237: "frameCREAR"  <-- frame/crear/edit
+  linea 1267: "frameALL"  <-- frame/crear/edit
+  linea 1324: "frameClassic"  <-- frame/crear/edit
+  linea 1343: "trackMode0"
+  linea 1376: "frame4x4"  <-- frame/crear/edit
+  linea 1395: "trackMode1"
+  linea 1445: "frame"  <-- frame/crear/edit
+
+== metodos del archivo ==
+  linea 66: .method static constructor <clinit>()V
+  linea 72: .method public constructor <init>()V
+  linea 103: .method public constructor <init>(Z)V
+  linea 149: .method private addBlock(Lcm/graphics/EngineInterface;ILjava/lang/String;Ljava/lang/String;)V
+  linea 253: .method private addBlockWithLogo(Lcm/graphics/EngineInterface;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+  linea 337: .method private addBlockWithText(Lcm/graphics/EngineInterface;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+  linea 401: .method private calcScroll()V
+  linea 441: .method private moveAll(F)V
+  linea 516: .method private resetScroll()V
+  linea 544: .method private scrollBy(F)V
+  linea 578: .method private trackSprite(Lcm/graphics/ISprite;)V
+  linea 588: .method private trackText(Lcm/graphics/Text;)V
+  linea 600: .method public handleBack(Lcm/graphics/EngineInterface;)Z
+  linea 720: .method public init(Lcm/graphics/EngineInterface;Lcom/creativemobile/engine/ViewListener;)V
+  linea 1155: .method public setNextScreen(Ljava/lang/Class;)Lcom/creativemobile/engine/view/BrandListView;
+  linea 1164: .method public touchDown(Lcm/graphics/EngineInterface;FF)V
+  linea 1217: .method public touchUp(Lcm/graphics/EngineInterface;FF)V
+
+== conteos ==
+  getSprite: 5
+  touchedIn: 5
+  List.size(): 0
+  ArrayList.size(): 4
+  List.add(/ArrayList.add(: 3
+  equals: 1
+  mBrands: 10
+
+== indicio de entrada falsa en mBrands ==
+  (ningun const-string 'crear' junto a un add)
+
+== veredicto v1 ==
+El gancho NO se aplico automaticamente: sin ver el codigo vivo no se puede saber si la casilla CREAR AUTO es una entrada falsa en mBrands o un frame dibujado tras el bucle, ni que textura/nombre usa el frame, ni donde se atiende su toque. Un segundo frame necesita DOS ediciones coordinadas (dibujar + atender) y un parche a ciegas puede romper la lista de marcas.
+Envia este archivo (o el BrandListView.smali entero) y se escribe el parche exacto en v2.

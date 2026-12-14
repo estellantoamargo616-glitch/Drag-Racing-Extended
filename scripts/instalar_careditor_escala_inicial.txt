@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+REVERT DE LA ESCALA DEL EDITOR A SUS VALORES INICIALES (6 dic).
+Base: beta 7.3 fix + simplificacion + Fase 1 v2.2 + Fase 2 +
+Fase 3 + escala garage (marca careditor_escala_garage) +
+fantasma (marca careditor_fantasma) + superponer (marca
+careditor_superponer) + Fase 4 (marca careditor_fase4).
+
+POR QUE SE REVIERTE (Melissa, 6 dic 15:24): el ajuste a tamano
+garage (instalar_careditor_escala_garage.txt, 6 dic 13:29) puso
+AVAIL_FRAC 0.28 -> 0.37 y LINEA_Y_FRAC 0.7667 -> 0.74, medidos
+de la escena 3D del garage (Impreza P1: carroceria 662 px de
+1800 px de juego = 0.368). En el juego la referencia quedo MUY
+GRANDE: al ajustar el Tsuru al tamano del Impreza en el editor,
+el Tsuru salio gigantesco; Melissa lo redujo una parte y quedo
+aproximado a los autos originales. Su conclusion: las bbox
+iniciales (AVAIL 0.28) son la medida real. El fondo del editor
+(garage.jpg) es una toma MAS ABIERTA que la escena 3D del
+garage, asi que el auto debe verse MAS CHICO en ese fondo.
+La escala del editor NO era precisa con 0.37; con 0.28 vuelve
+a la medida que si cuadra.
+
+Lo que hace este instalador: revierte EXACTAMENTE dos
+constantes en trabajo/CarEditorView.java y reinstala las clases:
+  (1) AVAIL_FRAC 0.37f -> 0.28f
+  (2) LINEA_Y_FRAC 355f/480f (0.74) -> 368f/480f (0.7667)
+Nada mas cambia: ni CENTRO_CREADO_FRAC (0.56), ni
+FANTASMA_ALPHA (128), ni el pellizco/arrastre, ni GUARDAR/
+RESTAURAR/VOLVER, ni BrandListView (no se toca: el gancho de
+la Fase 1 ya esta aplicado y este instalador no lo lee ni lo
+escribe). Solo visual: la referencia y el creado se ven mas
+chicos en el editor, al tamano que cuadra con el juego. El
+pellizco sigue siendo relativo (factor 1.00 al abrir); el
+estado guardado de los autos NO cambia (la escala del editor
+no toca cars_extra.bin ni ningun PNG).
+
+Idempotente: si trabajo/CarEditorView.java ya trae los valores
+iniciales (0.28 y 368/480), lo dice y no hace nada (no
+recompila ni reinstala). Si las anclas no cuadran (el archivo
+no es el de la Fase 4 con el ajuste garage), aborta limpio sin
+cambiar nada. Respaldo trabajo/CarEditorView.java
+.antes_escala_inicial y de cada .smali instalado
+.antes_escala_inicial (no se sobrescriben).
+
+LECCION v2.2 (5 dic): javac produce varias clases (CarEditor,
+CarEditor$1..$5, CarEditor$Datos, CarEditorView) y hay que
+copiar TODAS las .smali al destino; si falta una interna, el
+tap revienta con NoClassDefFoundError. Este instalador EXIGE
+las 8 clases de la Fase 4, o aborta sin copiar nada.
+
+No se tocan: CarForm, CarCreator, CarBuilder, SizeCompare,
+WheelPicker/NitroView, DealerGears, ImageProc, CarImages, cars.bin,
+precios, curvas, guardado, logos ni sonidos. No se borra, vende ni
+recrea ningun auto.
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_careditor_escala_inicial.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego:
+  - EDITAR AUTO -> lista de creados -> elegir Tsuru_GSR_2000.
+  - El Impreza P1 de referencia se ve MAS CHICO que con 0.37
+    (al tamano inicial, como en la Fase 2/3); el Tsuru arranca
+    superpuesto al fantasma como antes (centro 0.56).
+  - Al igualar el Tsuru al Impreza en el editor y GUARDAR, el
+    Tsuru ya NO sale gigantesco en el juego: queda aproximado
+    a los autos originales (eso es lo que se estaba compensando
+    a mano reduciendo).
+  - Pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER siguen igual.
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_escala_inicial"
+BAK = ".antes_escala_inicial"
+
+# Valores a revertir (anclas exactas en trabajo/CarEditorView.java).
+VIEJO_AVAIL = "static final float AVAIL_FRAC = 0.37f;"
+NUEVO_AVAIL = "static final float AVAIL_FRAC = 0.28f;"
+VIEJO_LINEA = "static final float LINEA_Y_FRAC = 355f / 480f;"
+NUEVO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Comentarios que acompanan a cada constante (mejor esfuerzo: si no
+# cuadran se avisa y se sigue; lo que manda son los valores).
+VIEJO_COM_LINEA = """    // Linea amarilla inferior: y=355 de 480 px del fondo
+    // (0.74). Medido en el garage real 6 dic: el fondo de la
+    // carroceria esta en 0.731 del alto del juego y el fondo de
+    // las llantas en ~0.77; con 0.74 la carroceria queda en su
+    // sitio y el fondo de las llantas cae sobre la franja
+    // amarilla del fondo (0.7667). Antes era 368/480 (0.7667):
+    // ponia el FONDO DEL BBOX en la linea y los discos quedaban
+    // ~10 px por debajo de ella."""
+NUEVO_COM_LINEA = """    // Linea amarilla inferior: y=368 de 480 px del fondo
+    // (0.7667). REVERT ESCALA INICIAL (6 dic): el ajuste a
+    // tamano garage (355/480 = 0.74) dejo la referencia MUY
+    // GRANDE en el juego; al igualar el Tsuru al Impreza en
+    // el editor, el Tsuru salio gigantesco. Las bbox iniciales
+    // (0.7667) son la medida real para el fondo garage.jpg
+    // (una toma mas abierta que la escena 3D del garage)."""
+VIEJO_COM_AVAIL = """    // Ancho comun de referencia para la escala (fraccion del ancho
+    // del fondo en pantalla). Cada auto: escala = AVAIL / lienzoW.
+    // TAMANO GARAGE (6 dic): medido en capturas. Garage real:
+    // carroceria del Impreza P1 662 px de 1800 px de juego
+    // (x 578-1240, sin las flechas celestes) = 0.368. Editor
+    // Fase 2: cuadro del bbox de la referencia 482 px de 1727 px
+    // de fondo (x 1114-1596) = 0.279. Factor = 0.368/0.279 =
+    // 1.318; AVAIL = 0.28 x 1.318 = 0.369 -> 0.37. Con 0.37 el
+    // bbox dibujado de la referencia da 304 x 0.37/305 = 0.369
+    // del fondo, igual que el garage real (0.368, dif. 0.001).
+    // Los dos autos escalan juntos: el tamano RELATIVO no cambia."""
+NUEVO_COM_AVAIL = """    // Ancho comun de referencia para la escala (fraccion del ancho
+    // del fondo en pantalla). Cada auto: escala = AVAIL / lienzoW.
+    // REVERT ESCALA INICIAL (6 dic): el ajuste a tamano garage
+    // (AVAIL 0.37, medido de la escena 3D: Impreza 662/1800 =
+    // 0.368) dejo la referencia MUY GRANDE en el juego; al igualar
+    // el Tsuru al Impreza en el editor, el Tsuru salio gigantesco.
+    // Las bbox iniciales (AVAIL 0.28) son la medida real: el fondo
+    // garage.jpg es una toma mas abierta que la escena 3D, asi que
+    // el auto debe verse mas chico en el. Los dos autos escalan
+    // juntos: el tamano RELATIVO no cambia."""
+VIEJO_JAVADOC = """ * + AJUSTE A TAMANO GARAGE (6 dic): la escala base AVAIL paso
+ * de 0.28 a 0.37 para que los autos se vean del mismo tamano que
+ * en el garage real del juego (el juego usa el mismo PNG en
+ * todas las secciones, asi que el tamano del garage ES el tamano
+ * real). LINEA_Y_FRAC bajo de 0.7667 a 0.74 para que el fondo de
+ * las llantas caiga en la franja amarilla. El pellizco/arrastre
+ * no cambia: sigue siendo relativo (factor 1.00 al abrir)."""
+NUEVO_JAVADOC = """ * + REVERT ESCALA INICIAL (6 dic): AVAIL volvio a 0.28 y
+ * LINEA_Y_FRAC a 368/480 (0.7667). El AJUSTE A TAMANO GARAGE
+ * (AVAIL 0.37, LINEA 0.74) se revertio porque la referencia
+ * quedo MUY GRANDE en el juego: al igualar el Tsuru al Impreza
+ * en el editor, el Tsuru salio gigantesco. Las bbox iniciales
+ * (AVAIL 0.28) son la medida real para el fondo garage.jpg
+ * (una toma mas abierta que la escena 3D del garage). El
+ * pellizco/arrastre no cambia: sigue siendo relativo (factor
+ * 1.00 al abrir)."""
+
+# Las 8 clases de la Fase 4 (se exigen todas o no se copia nada).
+ESPERADAS_8 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$Datos.smali", "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda son los valores)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  AVISO: no se hallo el texto de %s; el valor si "
+              "se revierte" % que)
+        return texto
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    return texto.replace(viejo, nuevo)
+
+
+# --------------------------------------------------------- revertir fuente
+def revertir_fuente():
+    """Revierte los dos valores en trabajo/CarEditorView.java.
+    Devuelve True si revertio, False si ya estaban los valores
+    iniciales (idempotente: no se hace nada)."""
+    print("== Revertir escala en trabajo/CarEditorView.java ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s (baja CarEditorView.java a trabajo/)"
+             % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s (baja CarEditor.java a trabajo/)"
+             % JAVA_EDITOR)
+    # Sanidad: que CarEditor.java sea el de la Fase 4.
+    src_editor = read(JAVA_EDITOR)
+    for need in ("guardar(Activity", "reloadLists", "escribirAtomico",
+                 "validarBin", "antes_editor"):
+        if need not in src_editor:
+            fail("CarEditor.java no trae %s (no es el de la Fase 4?)"
+                 % need)
+    src = read(JAVA_VIEW)
+    # Sanidad Fase 4 + superponer: lo que NO se toca debe estar.
+    for need in ("CENTRO_CREADO_FRAC = 0.56f",
+                 "FANTASMA_ALPHA = 128",
+                 "restaurar()", "getDatos()", "getEditS()"):
+        if need not in src:
+            fail("CarEditorView.java no trae %s (no es el de la "
+                 "Fase 4?)" % need)
+    # Idempotencia: ya estan los valores iniciales.
+    if NUEVO_AVAIL in src and NUEVO_LINEA in src:
+        print("  AVAIL_FRAC ya es 0.28f y LINEA_Y_FRAC ya es "
+              "368f/480f: los valores iniciales YA estan.")
+        print("  (no se hace nada)")
+        return False
+    # Anclas: deben estar los valores del ajuste garage, 1 vez.
+    if VIEJO_AVAIL not in src or VIEJO_LINEA not in src:
+        fail("anclas: no estan los valores del ajuste garage "
+             "(AVAIL 0.37f y LINEA 355f/480f). El archivo no es el "
+             "esperado (ya revertido? otra version?)")
+    if src.count(VIEJO_AVAIL) != 1 or src.count(VIEJO_LINEA) != 1:
+        fail("anclas: AVAIL 0.37f o LINEA 355f/480f aparecen mas "
+             "de 1 vez")
+    # Revertir los dos valores (estricto).
+    src = src.replace(VIEJO_AVAIL, NUEVO_AVAIL)
+    src = src.replace(VIEJO_LINEA, NUEVO_LINEA)
+    # Comentarios (mejor esfuerzo: si no cuadran, se avisa y se
+    # sigue; lo que manda son los valores).
+    src = _reemplazar(src, VIEJO_COM_LINEA, NUEVO_COM_LINEA,
+                      False, "comentario LINEA_Y_FRAC")
+    src = _reemplazar(src, VIEJO_COM_AVAIL, NUEVO_COM_AVAIL,
+                      False, "comentario AVAIL_FRAC")
+    src = _reemplazar(src, VIEJO_JAVADOC, NUEVO_JAVADOC,
+                      False, "javadoc")
+    # Verificacion: los valores nuevos estan y los viejos no.
+    if NUEVO_AVAIL not in src or NUEVO_LINEA not in src:
+        fail("verificacion: los valores nuevos no quedaron en el "
+             "texto (error interno)")
+    if VIEJO_AVAIL in src or VIEJO_LINEA in src:
+        fail("verificacion: los valores viejos siguen en el texto "
+             "(error interno)")
+    backup(JAVA_VIEW, BAK)
+    write(JAVA_VIEW, src)
+    print("  OK [AVAIL_FRAC 0.37f -> 0.28f]")
+    print("  OK [LINEA_Y_FRAC 355f/480f -> 368f/480f]")
+    print("  (trabajo/CarEditorView.java actualizado; respaldo %s)"
+          % (JAVA_VIEW + BAK))
+    return True
+
+
+# ------------------------------------------------------------------ clase
+def _campo_flotante(sm, nombre):
+    """Valor del campo estatico final <nombre> en el .smali, o None
+    si no se halla su declaracion con valor. baksmali lo escribe
+    como '.field ... <nombre>:F = <valor>f'."""
+    m = re.search(re.escape(nombre) + r":F\s*=\s*([0-9.eE+-]+)f?",
+                  sm)
+    return m.group(1) if m else None
+
+
+def _verificar_escala_smali(sm):
+    """La vista compilada trae los valores iniciales (y ninguno
+    del ajuste garage)."""
+    v_avail = _campo_flotante(sm, "AVAIL_FRAC")
+    v_linea = _campo_flotante(sm, "LINEA_Y_FRAC")
+    if v_avail is not None and v_linea is not None:
+        if not v_avail.startswith("0.28"):
+            fail("CarEditorView.smali: AVAIL_FRAC = %s "
+                 "(se esperaba 0.28f)" % v_avail)
+        if not v_linea.startswith("0.7666666"):
+            fail("CarEditorView.smali: LINEA_Y_FRAC = %s "
+                 "(se esperaba 0.76666665f)" % v_linea)
+    else:
+        # Sin declaracion con valor (p. ej. inicializado en
+        # <clinit>): se verifica por los literales en el archivo.
+        print("  AVISO: sin declaracion con valor en el .smali; "
+              "se verifica por literales")
+        if "0.28f" not in sm:
+            fail("CarEditorView.smali: no trae el literal 0.28f")
+        if "0.7666666" not in sm:
+            fail("CarEditorView.smali: no trae el literal "
+                 "0.76666665f")
+    if "0.37f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.37f "
+             "(ajuste garage)")
+    if "0.7395833" in sm:
+        fail("CarEditorView.smali: todavia trae 0.7395833 "
+             "(ajuste garage)")
+
+
+def instalar_clase():
+    print("== Instalar CarEditor.java + CarEditorView.java ==")
+    for src in (JAVA_EDITOR, JAVA_VIEW):
+        if not os.path.exists(src):
+            fail("no esta %s (baja %s a trabajo/)"
+                 % (src, os.path.basename(src)))
+    # La fuente que se compila ya trae el revert (lo hizo
+    # revertir_fuente); se re-verifica aqui antes de compilar.
+    src_view = read(JAVA_VIEW)
+    if NUEVO_AVAIL not in src_view or NUEVO_LINEA not in src_view:
+        fail("CarEditorView.java no trae los valores iniciales "
+             "(0.28f y 368f/480f) antes de compilar")
+    if VIEJO_AVAIL in src_view or VIEJO_LINEA in src_view:
+        fail("CarEditorView.java todavia trae un valor del ajuste "
+             "garage antes de compilar")
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put (Fase 4: el guardado parchea el registro
+    # con CarBuilder.put).
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados (el wildcard
+    # falla porque otros archivos necesitan stubs).
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    # LECCION v2.2 (5 dic): hay que copiar TODAS las .smali, no
+    # solo el .smali principal; si falta una interna, el tap
+    # revienta con NoClassDefFoundError. Se exige que CADA .class
+    # de javac tenga su .smali instalado, y ademas las 8 de la
+    # Fase 4.
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan8 = ESPERADAS_8 - halladas
+    if faltan8:
+        fail("no estan las 8 clases de la Fase 4: faltan %s"
+             % ", ".join(sorted(faltan8)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames()",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        # $3=GUARDAR, $4=RESTAURAR, $5=VOLVER: los tres son
+        # View.OnClickListener (en ese orden en el codigo).
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+    # La vista compilada trae los valores iniciales.
+    _verificar_escala_smali(
+        read(os.path.join("java/smali/com/mod", "CarEditorView.smali")))
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+print("== Revert escala del editor a valores iniciales ==")
+print("  (AVAIL 0.37 -> 0.28, LINEA_Y_FRAC 0.74 -> 0.7667;")
+print("   solo visual: la referencia se ve mas chica, al tamano")
+print("   que cuadra con el juego)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+if not revertir_fuente():
+    print("LISTO. Marca: " + MARK + " (ya aplicada)")
+    print("No se recompilo ni reinstalo nada.")
+    sys.exit(0)
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt "
+      "&& adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - EDITAR AUTO -> lista de creados -> elegir "
+      "Tsuru_GSR_2000.")
+print("  - El Impreza P1 de referencia se ve MAS CHICO que con")
+print("    0.37 (al tamano inicial, como en la Fase 2/3); el")
+print("    Tsuru arranca superpuesto al fantasma como antes")
+print("    (centro 0.56).")
+print("  - Al igualar el Tsuru al Impreza en el editor y GUARDAR,")
+print("    el Tsuru ya NO sale gigantesco en el juego: queda")
+print("    aproximado a los autos originales (eso es lo que se")
+print("    estaba compensando a mano reduciendo).")
+print("  - Pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER siguen")
+print("    igual.")

@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+RESIZE POR CONTENIDO: el lienzo del Elise dejaba el auto chiquito porque
+composeCar escala por la distancia entre ruedas (carScale), y esa escala
+cambia con el lienzo. Con este parche, cuando se elige un tamaño (preset
+o personalizado), el auto se escala por su CAJA DE CONTENIDO para llenar
+el lienzo (como los originales: el Elise llena 99% del ancho), y la
+Escala multiplica ese resultado. "Seguir tipo" conserva el comportamiento
+original por ruedas.
+Cambios:
+  - ImageProc.resizeContent:Z (nuevo).
+  - composeCar: si resizeContent, carScale se pone en Double.MAX_VALUE para
+    que el min() tome el ajuste por caja (ancho/alto), no por ruedas.
+  - CarForm.applySize(): resizeContent = (pos del spinner != 0).
+Requiere los parches de tamaño + escala ya aplicados.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_tamano_resize_contenido.txt
+Respaldo .antes_resize de cada archivo que toca.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_resize"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+def rep_once(path, old, new, tag):
+    s = read(path)
+    n = s.count(old)
+    if n != 1:
+        print("ERROR [%s]: ancla aparece %d veces (se esperaba 1) en %s" % (tag, n, path))
+        sys.exit(1)
+    write(path, s.replace(old, new, 1))
+    print("  OK [%s]" % tag)
+
+# ---------------------------------------------------------------- ImageProc
+IP = os.path.join(BASE, "ImageProc.smali")
+print("== ImageProc ==")
+backup(IP)
+rep_once(IP,
+    ".field public static sizeScale:D",
+    ".field public static sizeScale:D\n\n.field public static resizeContent:Z",
+    "ip-campo-resize")
+# En composeCar, tras calcular carScale (v6), si resizeContent ponerlo en MAX
+rep_once(IP,
+    """    invoke-static {v0, v2, v3, v4, v5}, Lcom/mod/ImageProc;->carScale(IDD)D
+
+    move-result-wide v6
+
+    const/4 v8, 0x0
+
+    .line 181
+    sput-boolean v8, Lcom/mod/ImageProc;->fitShrunk:Z""",
+    """    invoke-static {v0, v2, v3, v4, v5}, Lcom/mod/ImageProc;->carScale(IDD)D
+
+    move-result-wide v6
+
+    sget-boolean v8, Lcom/mod/ImageProc;->resizeContent:Z
+
+    if-eqz v8, :rs_noresize
+
+    const-wide v8, 0x7fefffffffffffffL    # Double.MAX_VALUE
+
+    move-wide v6, v8
+
+    :rs_noresize
+    const/4 v8, 0x0
+
+    .line 181
+    sput-boolean v8, Lcom/mod/ImageProc;->fitShrunk:Z""",
+    "ip-resize-carscale")
+
+# ---------------------------------------------------------------- CarForm.applySize(): fijar resizeContent
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+s = read(CF)
+# En applySize(), tras leer la posición del spinner (v0) y antes del if-nez:
+# si pos==0 -> resizeContent=false; si pos!=0 -> resizeContent=true.
+old = """    invoke-virtual {v0}, Landroid/widget/Spinner;->getSelectedItemPosition()I
+
+    move-result v0
+
+    if-nez v0, :cond_1
+
+    goto :cond_done"""
+new = """    invoke-virtual {v0}, Landroid/widget/Spinner;->getSelectedItemPosition()I
+
+    move-result v0
+
+    if-nez v0, :cond_1
+
+    const/4 v1, 0x0
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    goto :cond_done
+
+    :cond_1
+    const/4 v1, 0x1
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z"""
+n = s.count(old)
+if n != 1:
+    print("ERROR [cf-resize-flag]: ancla aparece %d veces" % n); sys.exit(1)
+s = s.replace(old, new, 1)
+# Quitar el :cond_1 duplicado que quedó (el original, ahora sobra porque ya lo pusimos arriba)
+# El bloque original era: if-nez v0, :cond_1 / goto :cond_done / :cond_1 / const/4 v1, 0x1 ...
+# Tras el reemplazo quedó: ... goto :cond_done / :cond_1 (nuevo, con sput) / const/4 v1, 0x1 / if-ne v0, v1, :cond_2 ...
+# Hay que eliminar el :cond_1 viejo que sigue después del nuevo. Lo localizamos:
+old2 = """    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    :cond_1
+    const/4 v1, 0x1"""
+new2 = """    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    const/4 v1, 0x1"""
+if s.count(old2) != 1:
+    print("ERROR [cf-resize-dup]: ancla duplicada aparece %d veces" % s.count(old2)); sys.exit(1)
+s = s.replace(old2, new2, 1)
+write(CF, s)
+print("  OK [cf-resize-flag]")
+print("LISTO. Marca: cond_tamano_resize")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

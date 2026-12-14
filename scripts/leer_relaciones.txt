@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LEER RELACIONES DE CAMBIO de un auto generado (cars_extra.bin).
+Imprime las marchas tal como están guardadas en el registro, para tener la
+línea base antes de guardarlas en DealerGears.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/leer_relaciones.txt <nombre_interno>
+  python3 trabajo/leer_relaciones.txt 05_RR
+  (sin argumento: lista todos los creados con sus marchas)
+El nombre interno es el del registro (ej. 05_RR, Golf_GTI_17, Cerbera_SpeedTwelve).
+"""
+import os, sys, struct, subprocess
+
+def pull():
+    # cars_extra.bin está en /sdcard/addcars/ (rutas ORIGINALES de TotalFix)
+    subprocess.run(
+        ["adb", "pull", "/sdcard/addcars/cars_extra.bin", "cars_extra.bin"],
+        check=False, capture_output=True)
+    if not os.path.exists("cars_extra.bin"):
+        print("ERROR: no se pudo bajar /sdcard/addcars/cars_extra.bin")
+        sys.exit(1)
+
+def read_utf(d, o):
+    (n,) = struct.unpack_from(">H", d, o)
+    o += 2
+    s = d[o:o + n].decode("utf-16-le", errors="replace")
+    return s, o + n
+
+def parse_extra(d):
+    (count,) = struct.unpack_from("<i", d, 0)
+    o = 4
+    cars = []
+    for _ in range(count):
+        name, o = read_utf(d, o)
+        desc, o = read_utf(d, o)
+        desc_end = o
+        ints = struct.unpack_from("<10i", d, o)
+        o += 40
+        (n_gear,) = struct.unpack_from("<i", d, o)
+        o += 4
+        gears = list(struct.unpack_from("<%df" % n_gear, d, o))
+        o += 4 * n_gear
+        cars.append({"name": name, "desc": desc, "ints": ints,
+                     "gears": gears, "desc_end": desc_end})
+        # saltar el resto del registro para el siguiente: curva + resto.
+        # Para listar solo marchas no hace falta parsear el resto si solo
+        # hay un registro; si hay varios, hay que avanzar. Lo hacemos con
+        # el parse completo del registro:
+        (m,) = struct.unpack_from("<i", d, o)
+        o += 4 + 8 * m
+        fO = o
+        o += 48  # 12 floats
+        o += 63  # bloque de 63 bytes
+        _, o = read_utf(d, o)  # logo
+        _, o = read_utf(d, o)  # vacío
+        _, o = read_utf(d, o)  # vacío
+        o += 20  # nitro + 3 floats
+        _, o = read_utf(d, o)  # Wheel0
+        _, o = read_utf(d, o)  # Wheel0
+        o += 8   # 2 floats
+        o += 28  # sonido (7 ints)
+        o += 1
+        o += 4   # int final
+    return cars
+
+pull()
+with open("cars_extra.bin", "rb") as f:
+    d = f.read()
+cars = parse_extra(d)
+print("creados: %d" % len(cars))
+target = sys.argv[1] if len(sys.argv) > 1 else None
+for c in cars:
+    if target is None or c["name"] == target:
+        print("%s: %d marchas %s" % (c["name"], len(c["gears"]),
+              ", ".join("%.3f" % g for g in c["gears"])))
+if target is not None and not any(c["name"] == target for c in cars):
+    print("no se encontró '%s' entre los creados" % target)

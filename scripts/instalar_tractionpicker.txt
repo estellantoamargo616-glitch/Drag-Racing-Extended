@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Instala el selector de traccion (TractionPicker) en TotalFix.
+- Compila TractionPicker.java (javac + d8 + baksmali) e instala
+  TractionPicker.smali + TractionPicker$1.smali (el listener del
+  Spinner) en dec_totalfix/smali_classes5/com/mod/.
+- Parchea CarForm.smali (buildSizeSelector): agrega el Spinner de
+  traccion despues del boton del TemplatePicker.
+- Parchea CarCreator.smali: aplica la traccion elegida justo despues
+  de CarBuilder.build (una llamada a TractionPicker.applyTraction).
+Traccion: ints[7] en descEnd+28. -1 = Automatica (heredar plantilla),
+0 = AWD, 1 = FWD, 2 = RWD.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_tractionpicker.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, glob, shutil, subprocess
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"ERROR en {name}:")
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+print("== Compilar TractionPicker.java ==")
+os.makedirs("java/stub/com/mod", exist_ok=True)
+shutil.copy2("trabajo/TractionPicker.java", "java/src/com/mod/TractionPicker.java")
+# Stub de CarBuilder SOLO para compilar (no se instala).
+# El Rec real trae 'name' (String), 'end' y 'descEnd' (int).
+stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+with open(stub_cb, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarBuilder {\n"
+            "    public static class Rec {\n"
+            "        public String name;\n"
+            "        public int end;\n"
+            "        public int descEnd;\n"
+            "    }\n"
+            "    public static int le(byte[] b, int off) { return 0; }\n"
+            "    public static Rec rec(byte[] b, int off) { return null; }\n"
+            "    public static void put(byte[] b, int off, int v) { }\n"
+            "}\n")
+# Stub de CarForm SOLO para compilar (no se instala): CarForm vive
+# solo como smali en TotalFix, pero TractionPicker usa su label() y
+# su whiteSpinnerAdapter(). Las firmas son las del smali real.
+stub_cf = os.path.join("java/stub/com/mod", "CarForm.java")
+with open(stub_cf, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarForm {\n"
+            "    public static android.widget.TextView label(android.app.Activity act, String text) { return null; }\n"
+            "    public static android.widget.ArrayAdapter<String> whiteSpinnerAdapter(android.app.Activity act, java.util.List<String> items) { return null; }\n"
+            "}\n")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/TractionPicker.java", stub_cb, stub_cf], "javac")
+clases = sorted(glob.glob("java/out/com/mod/TractionPicker*.class"))
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+
+print("== Instalar TractionPicker.smali (+ internas) ==")
+dest = "dec_totalfix/smali_classes5/com/mod"
+for sm in sorted(glob.glob("java/smali/com/mod/TractionPicker*.smali")):
+    nombre = os.path.basename(sm)
+    dst = os.path.join(dest, nombre)
+    if os.path.exists(dst):
+        bak = dst + ".antes_tractionpicker"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+    shutil.copy2(sm, dst)
+    print("  OK [", nombre, "]")
+
+print("== Parchear CarForm.smali (buildSizeSelector) ==")
+cf = os.path.join(dest, "CarForm.smali")
+src = open(cf, encoding="utf-8").read()
+ancla = ("    invoke-static {p1, p0}, Lcom/mod/TemplatePicker;->addButton(Landroid/app/Activity;Landroid/widget/LinearLayout;)V\n")
+if "TractionPicker;->addSpinner" in src:
+    print("  (ya estaba parcheado)")
+else:
+    if ancla not in src:
+        print("ERROR: no se encontro la linea del TemplatePicker.addButton en CarForm.smali")
+        sys.exit(1)
+    parche = (ancla +
+              "\n"
+              "    # --- selector de traccion (TractionPicker) ---\n"
+              "    invoke-static {p0, p1}, Lcom/mod/TractionPicker;->addSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V\n")
+    src = src.replace(ancla, parche, 1)
+    open(cf, "w", encoding="utf-8").write(src)
+    print("  OK: TractionPicker.addSpinner agregado tras TemplatePicker.addButton")
+
+print("== Parchear CarCreator.smali (tras CarBuilder.build) ==")
+cc = os.path.join(dest, "CarCreator.smali")
+src = open(cc, encoding="utf-8").read()
+if "TractionPicker;->applyTraction" in src:
+    print("  (ya estaba parcheado)")
+else:
+    # Buscar la llamada al build y su move-result-object v1.
+    lineas = src.split("\n")
+    idx = None
+    for i, ln in enumerate(lineas):
+        if "CarBuilder;->build(" in ln:
+            idx = i
+            break
+    if idx is None:
+        print("ERROR: no se encontro CarBuilder.build en CarCreator.smali")
+        sys.exit(1)
+    # El move-result-object v1 viene en las siguientes lineas.
+    j = idx + 1
+    while j < len(lineas) and "move-result-object v1" not in lineas[j]:
+        j += 1
+    if j >= len(lineas):
+        print("ERROR: no se encontro move-result-object v1 tras el build")
+        sys.exit(1)
+    parche = (lineas[j] + "\n"
+              "\n"
+              "    # --- traccion elegida en el formulario (TractionPicker) ---\n"
+              "    invoke-static {v1}, Lcom/mod/TractionPicker;->applyTraction([B)[B\n"
+              "\n"
+              "    move-result-object v1")
+    lineas[j] = parche
+    open(cc, "w", encoding="utf-8").write("\n".join(lineas))
+    print(f"  OK: TractionPicker.applyTraction agregado tras el build (linea {j+1})")
+
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("El formulario tendra el selector Traccion (Automatica / FWD / RWD / AWD)")
+print("despues del boton de plantilla. Por defecto queda en Automatica.")

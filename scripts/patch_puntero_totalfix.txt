@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH PUNTERO TOTALFIX — la cruz del nitro marca la BASE (2 dic).
+Port del WheelPicker_puntero.txt de la extinta ext10 a TotalFix.
+Problema: la cruz "N" marca la esquina superior izquierda de la flama
+(nitroX, nitroY), pero la flama en carrera se ancla por su base
+(extremo derecho, a media altura: nitroX+66.35, nitroY+5.5).
+Al tocar el escape, la flama caía con la esquina ahí y en carrera
+salía en la llanta. Con este parche:
+  1) onDraw: la cruz se dibuja en la BASE de la flama.
+  2) onTouchEvent ACTION_UP: al tocar, la BASE de la flama cae
+     donde se toca (setFlame(bx-fw, by-fh/2)).
+El arrastre (ACTION_MOVE) no cambia: mueve la flama por su esquina,
+que es lo que ya hace.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_puntero_totalfix.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, re, shutil, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_puntero"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+if "cx_nofw" in txt or "tap_nofw" in txt:
+    print("ERROR: el puntero ya está aplicado (hay cx_nofw/tap_nofw)"); sys.exit(1)
+if not os.path.exists(BAK):
+    shutil.copy2(P, BAK)
+    print("Respaldo:", BAK)
+
+# ---------- 1) onDraw: la cruz pasa de (nitroX, nitroY) a la BASE ----------
+# Bloque original (lineas 371-372): cx=sx(nitroX) -> v4, cy=sy(nitroY) -> v0
+pat_cruz = re.compile(
+    r"iget-object v0, p0, Lcom/mod/WheelPicker\$NitroView;->pv:Lcom/mod/WheelPicker\$PickView;\s*\n"
+    r"\s*iget v0, v0, Lcom/mod/WheelPicker\$PickView;->nitroX:I\s*\n"
+    r"\s*int-to-float v0, v0\s*\n"
+    r"\s*invoke-virtual \{p0, v0\}, Lcom/mod/WheelPicker\$NitroView;->sx\(F\)F\s*\n"
+    r"\s*move-result v4\s*\n"
+    r"\s*iget-object v0, p0, Lcom/mod/WheelPicker\$NitroView;->pv:Lcom/mod/WheelPicker\$PickView;\s*\n"
+    r"\s*iget v0, v0, Lcom/mod/WheelPicker\$PickView;->nitroY:I\s*\n"
+    r"\s*int-to-float v0, v0\s*\n"
+    r"\s*invoke-virtual \{p0, v0\}, Lcom/mod/WheelPicker\$NitroView;->sy\(F\)F\s*\n"
+    r"\s*move-result v0"
+)
+nueva_cruz = (
+    "invoke-virtual {p0}, Lcom/mod/WheelPicker$NitroView;->flameL()F\n"
+    "\n"
+    "    move-result v0\n"
+    "\n"
+    "    iget-object v1, p0, Lcom/mod/WheelPicker$NitroView;->flame:Landroid/graphics/Bitmap;\n"
+    "\n"
+    "    if-eqz v1, :cx_nofw\n"
+    "\n"
+    "    invoke-virtual {v1}, Landroid/graphics/Bitmap;->getWidth()I\n"
+    "\n"
+    "    move-result v1\n"
+    "\n"
+    "    int-to-float v1, v1\n"
+    "\n"
+    "    goto :cx_fw\n"
+    "\n"
+    "    :cx_nofw\n"
+    "    const/high16 v1, 0x42860000    # 67.0f\n"
+    "\n"
+    "    :cx_fw\n"
+    "    add-float/2addr v0, v1\n"
+    "\n"
+    "    invoke-virtual {p0, v0}, Lcom/mod/WheelPicker$NitroView;->sx(F)F\n"
+    "\n"
+    "    move-result v4\n"
+    "\n"
+    "    invoke-virtual {p0}, Lcom/mod/WheelPicker$NitroView;->flameT()F\n"
+    "\n"
+    "    move-result v0\n"
+    "\n"
+    "    iget-object v1, p0, Lcom/mod/WheelPicker$NitroView;->flame:Landroid/graphics/Bitmap;\n"
+    "\n"
+    "    if-eqz v1, :cy_nofh\n"
+    "\n"
+    "    invoke-virtual {v1}, Landroid/graphics/Bitmap;->getHeight()I\n"
+    "\n"
+    "    move-result v1\n"
+    "\n"
+    "    int-to-float v1, v1\n"
+    "\n"
+    "    goto :cy_fh\n"
+    "\n"
+    "    :cy_nofh\n"
+    "    const/high16 v1, 0x41b00000    # 22.0f\n"
+    "\n"
+    "    :cy_fh\n"
+    "    const/high16 v2, 0x40000000    # 2.0f\n"
+    "\n"
+    "    div-float/2addr v1, v2\n"
+    "\n"
+    "    add-float/2addr v0, v1\n"
+    "\n"
+    "    invoke-virtual {p0, v0}, Lcom/mod/WheelPicker$NitroView;->sy(F)F\n"
+    "\n"
+    "    move-result v0"
+)
+txt2, n1 = pat_cruz.subn(nueva_cruz, txt, count=1)
+if n1 != 1:
+    print("ERROR: no se halló el bloque de la cruz en onDraw"); sys.exit(1)
+print("OK [1/2] onDraw: la cruz ahora marca la BASE de la flama")
+
+# ---------- 2) onTouchEvent :cond_4 (toque): la BASE cae donde se toca ----------
+# Bloque original: bx(v0)->p1, by(v1)->v0, setFlame(p1, v0)
+pat_toque = re.compile(
+    r"(:cond_4\s*\n"
+    r"\s*iget-boolean p1, p0, Lcom/mod/WheelPicker\$NitroView;->moved:Z\s*\n"
+    r"\s*if-nez p1, :cond_5\s*\n)"
+    r"\s*(?:\.line 348\s*\n)?"
+    r"\s*invoke-virtual \{p0, v0\}, Lcom/mod/WheelPicker\$NitroView;->bx\(F\)F\s*\n"
+    r"\s*move-result p1\s*\n"
+    r"\s*invoke-virtual \{p0, v1\}, Lcom/mod/WheelPicker\$NitroView;->by\(F\)F\s*\n"
+    r"\s*move-result v0\s*\n"
+    r"\s*invoke-virtual \{p0, p1, v0\}, Lcom/mod/WheelPicker\$NitroView;->setFlame\(FF\)V"
+)
+nuevo_toque = (
+    r"\1"
+    "    iget-object v4, p0, Lcom/mod/WheelPicker$NitroView;->flame:Landroid/graphics/Bitmap;\n"
+    "\n"
+    "    if-eqz v4, :tap_nofw\n"
+    "\n"
+    "    invoke-virtual {v4}, Landroid/graphics/Bitmap;->getWidth()I\n"
+    "\n"
+    "    move-result v4\n"
+    "\n"
+    "    int-to-float v4, v4\n"
+    "\n"
+    "    goto :tap_fw\n"
+    "\n"
+    "    :tap_nofw\n"
+    "    const/high16 v4, 0x42860000    # 67.0f\n"
+    "\n"
+    "    :tap_fw\n"
+    "    iget-object v5, p0, Lcom/mod/WheelPicker$NitroView;->flame:Landroid/graphics/Bitmap;\n"
+    "\n"
+    "    if-eqz v5, :tap_nofh\n"
+    "\n"
+    "    invoke-virtual {v5}, Landroid/graphics/Bitmap;->getHeight()I\n"
+    "\n"
+    "    move-result v5\n"
+    "\n"
+    "    int-to-float v5, v5\n"
+    "\n"
+    "    goto :tap_fh\n"
+    "\n"
+    "    :tap_nofh\n"
+    "    const/high16 v5, 0x41b00000    # 22.0f\n"
+    "\n"
+    "    :tap_fh\n"
+    "    const/high16 v6, 0x40000000    # 2.0f\n"
+    "\n"
+    "    div-float/2addr v5, v6\n"
+    "\n"
+    "    invoke-virtual {p0, v0}, Lcom/mod/WheelPicker$NitroView;->bx(F)F\n"
+    "\n"
+    "    move-result p1\n"
+    "\n"
+    "    sub-float/2addr p1, v4\n"
+    "\n"
+    "    invoke-virtual {p0, v1}, Lcom/mod/WheelPicker$NitroView;->by(F)F\n"
+    "\n"
+    "    move-result v0\n"
+    "\n"
+    "    sub-float/2addr v0, v5\n"
+    "\n"
+    "    invoke-virtual {p0, p1, v0}, Lcom/mod/WheelPicker$NitroView;->setFlame(FF)V"
+)
+txt3, n2 = pat_toque.subn(nuevo_toque, txt2, count=1)
+if n2 != 1:
+    print("ERROR: no se halló el bloque del toque en :cond_4"); sys.exit(1)
+print("OK [2/2] onTouchEvent: al tocar, la BASE de la flama cae donde se toca")
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt3)
+print("PARCHE PUNTERO APLICADO en", P)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Prueba: en el editor, toca el escape — la cruz N debe quedar JUSTO en el escape y la flama debe salir de ahí en la carrera.")

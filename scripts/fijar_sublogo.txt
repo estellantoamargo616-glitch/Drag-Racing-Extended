@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+fijar_sublogo.txt - hornea los PNG de sub-logo de ORIGINALES en
+dec_totalfix/assets/graphics/logos/ (7 dic 2026).
+
+Melissa dejo los logos en /sdcard/addlogo/ (telefono).
+FASE 1 (horneados 7 dic 05:43-05:55; las fuentes ya no estan en
+addlogo, solo los destinos horneados):
+  "RAM logo.png"       -> RAM.png       (Dodge RAM SRT y Cashplay)
+  "Corvette logo.png"  -> Corvette.png  (Corvette_ZR1)
+  "Mustang logo.png"   -> Mustang.png   (Ford_Mustang_429)
+  "Shelby Logo.png"    -> Shelby.png    (Shelby_GT500)
+  "SVT Logo.png"       -> SVT.png       (Mustang_Cobra y Ford F150 SVT Raptor)
+  "Viper Logo.png"     -> Viper.png     (Viper_SRT_10)
+FASE 2 (7 dic 06:28):
+  "SRT logo.png"       -> SRT.png       (Dodge_SRT y Dodge_Charger)
+  "Nismo logo.png"     -> Nismo.png     (Nissan_370Z_Nismo)
+  "AMG logo.png"       -> AMG.png       (Mercedes-Benz CLS63 AMG)
+  "Bowler logo.png"    -> Bowler.png    (Bowler Nemesis)
+  "Brabus logo.png"    -> Brabus.png    (Brabus_700_Biturbo)
+  "Hamann.png"         -> Hamann.png    (Mercedes_Benz_SLR_McLaren_Hamann)
+  "Novitec Rosso.png"  -> NovitecRosso.png (Ferrari_599_Novitec_Rosso)
+  "9FF logo.png"       -> 9FF.png       (9ff_GT9)
+"Top Secret Logo.png" NO se hornea: queda reservado para un creado
+futuro (cuando el generador tenga la opcion de sub-logo) y sigue
+viviendo en /sdcard/addlogo/.
+
+FORMULA DEL LOGO (la del generador, CarForm.processLogo, para que
+NO SE DESBORDEN - restriccion explicita de Melissa):
+  1. Decodificar el PNG.
+  2. Quitar fondo con ImageProc.removeBg (umbral 30): flood-fill
+     desde las 4 esquinas; un vecino se suma si su alfa es >= 200
+     Y su RGB esta a <= 30 por canal del color de la esquina.
+     Los pixeles del fondo quedan en alfa 0 (transparente).
+     Aqui se replica EXACTO (mismo algoritmo, mismo umbral).
+  3. Recortar al bbox del contenido (pixeles con alfa > 0).
+     Esto NO lo hace processLogo tal cual (escala la imagen
+     entera), pero los logos horneados que existen (VUHL 110x64,
+     Pronello 140x26, Puma 68x100) son recortes ajustados al
+     contenido, y recortar deja el logo lo mas grande posible sin
+     desbordar. Si la fuente ya viene ajustada, el recorte no
+     cambia nada.
+  4. Escalar para que quepa en 140x100 con min(140/ancho,
+     100/alto), NUNCA ampliar (escala <= 1). El escalado usa
+     LANCZOS de PIL (processLogo usa el area-averaging de
+     ImageProc.scale; para un logo la diferencia visual es
+     despreciable y LANCZOS es mas nitido en bordes).
+  El resultado es un PNG RGBA de como mucho 140x100, fondo
+  transparente: cabe en el hueco del logo sin desbordarse.
+
+El script:
+  - Baja /sdcard/addlogo/ entero con adb pull (asi no hay que
+    pelear con los espacios de los nombres en el adb pull).
+  - Si falta la fuente de un PNG PENDIENTE (destino aun no horneado),
+    aborta y dice cual. Las fuentes de los ya horneados NO se exigen
+    (Melissa las quito de addlogo tras hornearlas).
+  - Si el PNG destino YA EXISTE en dec_totalfix/assets/graphics/
+    logos/, se SALTA (no sobrescribe a ciegas). Para re-hornear
+    uno, borralo a mano (con respaldo) y vuelve a correr.
+  - Respaldo: los PNG son NUEVOS (no se toca ninguno existente);
+    si ya existiera sublogos.txt no se toca aqui (lo escribe
+    instalar_sublogo.txt).
+  - Verifica (best effort, con `strings -e l`) que los 6 nombres
+    internos esten en dec_totalfix/assets/cars.bin.
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/fijar_sublogo.txt
+Despues:
+  python3 trabajo/instalar_sublogo.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os
+import shutil
+import subprocess
+import sys
+from collections import deque
+
+try:
+    from PIL import Image
+except ImportError:
+    print("ERROR: falta PIL (python3 -m pip install Pillow)")
+    sys.exit(1)
+
+# (archivo en /sdcard/addlogo/, nombre horneado, autos que lo usan)
+LOGOS = [
+    ("RAM logo.png", "RAM", ["Dodge RAM SRT", "Cashplay"]),
+    ("Corvette logo.png", "Corvette", ["Corvette_ZR1"]),
+    ("Mustang logo.png", "Mustang", ["Ford_Mustang_429"]),
+    ("Shelby Logo.png", "Shelby", ["Shelby_GT500"]),
+    ("SVT Logo.png", "SVT", ["Mustang_Cobra", "Ford F150 SVT Raptor"]),
+    ("Viper Logo.png", "Viper", ["Viper_SRT_10"]),
+    ("SRT logo.png", "SRT", ["Dodge_SRT", "Dodge_Charger"]),
+    ("Nismo logo.png", "Nismo", ["Nissan_370Z_Nismo"]),
+    ("AMG logo.png", "AMG", ["Mercedes-Benz CLS63 AMG"]),
+    ("Bowler logo.png", "Bowler", ["Bowler Nemesis"]),
+    ("Brabus logo.png", "Brabus", ["Brabus_700_Biturbo"]),
+    ("Hamann.png", "Hamann", ["Mercedes_Benz_SLR_McLaren_Hamann"]),
+    ("Novitec Rosso.png", "NovitecRosso", ["Ferrari_599_Novitec_Rosso"]),
+    ("9FF logo.png", "9FF", ["9ff_GT9"]),
+]
+# Nombres internos que deben existir en cars.bin (los 17 del mapa).
+AUTOS = ["Dodge RAM SRT", "Cashplay", "Corvette_ZR1", "Ford_Mustang_429",
+         "Shelby_GT500", "Mustang_Cobra", "Ford F150 SVT Raptor",
+         "Viper_SRT_10", "Dodge_SRT", "Nissan_370Z_Nismo",
+         "Mercedes-Benz CLS63 AMG", "Dodge_Charger", "Bowler Nemesis",
+         "Brabus_700_Biturbo", "Mercedes_Benz_SLR_McLaren_Hamann",
+         "Ferrari_599_Novitec_Rosso", "9ff_GT9"]
+
+ADDLOGO_PHONE = "/sdcard/addlogo/"
+PULL_DIR = "trabajo/addlogo_pc"
+LOGOS_DIR = "dec_totalfix/assets/graphics/logos"
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+MAX_W, MAX_H = 140, 100
+TOL = 30  # umbral de removeBg (igual que processLogo)
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def remove_bg(px, w, h, tol):
+    """Replica EXACTA de ImageProc.removeBg (user/files/ImageProc.java).
+    px: lista de enteros ARGB. Flood-fill desde las 4 esquinas; un
+    vecino se suma si alfa >= 200 y su RGB esta a <= tol por canal
+    del color de referencia (la esquina). Lo inundado queda en 0.
+    """
+    def near(p, q):
+        return (abs(((p >> 16) & 255) - ((q >> 16) & 255)) <= tol
+                and abs(((p >> 8) & 255) - ((q >> 8) & 255)) <= tol
+                and abs((p & 255) - (q & 255)) <= tol)
+
+    seen = bytearray(w * h)
+    q = deque()
+    corners = (0, w - 1, (h - 1) * w, w * h - 1)
+    for c in corners:
+        ref = px[c]
+        if ((ref >> 24) & 255) < 200 or seen[c]:
+            continue
+        seen[c] = 1
+        q.append(c)
+        while q:
+            i = q.popleft()
+            x = i % w
+            y = i // w
+            px[i] = 0
+            # 4 vecinos: izq, der, arriba, abajo.
+            if x > 0:
+                n = i - 1
+                if not seen[n]:
+                    pn = px[n]
+                    if ((pn >> 24) & 255) >= 200 and near(pn, ref):
+                        seen[n] = 1
+                        q.append(n)
+            if x < w - 1:
+                n = i + 1
+                if not seen[n]:
+                    pn = px[n]
+                    if ((pn >> 24) & 255) >= 200 and near(pn, ref):
+                        seen[n] = 1
+                        q.append(n)
+            if y > 0:
+                n = i - w
+                if not seen[n]:
+                    pn = px[n]
+                    if ((pn >> 24) & 255) >= 200 and near(pn, ref):
+                        seen[n] = 1
+                        q.append(n)
+            if y < h - 1:
+                n = i + w
+                if not seen[n]:
+                    pn = px[n]
+                    if ((pn >> 24) & 255) >= 200 and near(pn, ref):
+                        seen[n] = 1
+                        q.append(n)
+    return px
+
+
+def procesar_logo(origen, destino):
+    """Aplica la formula del logo. Devuelve (w0, h0, w1, h1)."""
+    img = Image.open(origen).convert("RGBA")
+    w0, h0 = img.size
+    px = []
+    for (r, g, b, a) in img.getdata():
+        px.append((a << 24) | (r << 16) | (g << 8) | b)
+    px = remove_bg(px, w0, h0, TOL)
+    # Bbox del contenido (alfa > 0).
+    minx, miny, maxx, maxy = w0, h0, -1, -1
+    for y in range(h0):
+        base = y * w0
+        for x in range(w0):
+            if ((px[base + x] >> 24) & 255) > 0:
+                if x < minx:
+                    minx = x
+                if x > maxx:
+                    maxx = x
+                if y < miny:
+                    miny = y
+                if y > maxy:
+                    maxy = y
+    if maxx < 0:
+        fail("tras quitar el fondo, %s quedo en blanco "
+             "(¿el logo es del mismo color que el fondo?)" % origen)
+    # Volver a RGBA con el fondo ya quitado.
+    datos = []
+    for p in px:
+        datos.append(((p >> 16) & 255, (p >> 8) & 255,
+                      p & 255, (p >> 24) & 255))
+    img2 = Image.new("RGBA", (w0, h0))
+    img2.putdata(datos)
+    # Recortar al contenido y escalar a que quepa en 140x100.
+    img2 = img2.crop((minx, miny, maxx + 1, maxy + 1))
+    cw, ch = img2.size
+    s = min(MAX_W / cw, MAX_H / ch, 1.0)
+    nw = max(1, int(round(cw * s)))
+    nh = max(1, int(round(ch * s)))
+    if s < 1.0:
+        img2 = img2.resize((nw, nh), Image.LANCZOS)
+    if nw > MAX_W or nh > MAX_H:
+        fail("error interno: %s quedo %dx%d (maximo %dx%d)"
+             % (destino, nw, nh, MAX_W, MAX_H))
+    img2.save(destino, "PNG")
+    return (w0, h0, nw, nh)
+
+
+def main():
+    if not os.path.isfile(CARS_BIN):
+        fail("no esta %s" % CARS_BIN)
+    # 1) Bajar /sdcard/addlogo/ entero (evita los espacios en
+    #    los nombres al hacer adb pull por archivo).
+    print("== adb pull %s ==" % ADDLOGO_PHONE)
+    if os.path.isdir(PULL_DIR):
+        shutil.rmtree(PULL_DIR)
+    run(["adb", "pull", ADDLOGO_PHONE, PULL_DIR], "adb pull addlogo")
+    # 2) Los destinos que YA EXISTEN se saltan (no se sobrescriben
+    #    a ciegas). Solo se hornean los nuevos. Las fuentes de los
+    #    ya horneados NO se exigen (Melissa las quito de addlogo
+    #    tras hornearlas en la fase 1). Para re-hornear uno,
+    #    borralo a mano (con respaldo) y vuelve a correr.
+    os.makedirs(LOGOS_DIR, exist_ok=True)
+    pendientes = []
+    for origen, nombre, autos in LOGOS:
+        p = os.path.join(LOGOS_DIR, nombre + ".png")
+        if os.path.exists(p):
+            print("  ya existe, se salta: %s (%s bytes)"
+                  % (p, os.path.getsize(p)))
+        else:
+            pendientes.append((origen, nombre, autos))
+    if not pendientes:
+        print("  (todos los PNG ya estan horneados; nada que hacer)")
+    # 3) Verificar que esten las fuentes SOLO de los pendientes.
+    faltan = []
+    for origen, _, _ in pendientes:
+        if not os.path.isfile(os.path.join(PULL_DIR, origen)):
+            faltan.append(origen)
+    if faltan:
+        print("Faltan en /sdcard/addlogo/:")
+        for f in faltan:
+            print("  falta:", f)
+        fail("pon los PNG que faltan en /sdcard/addlogo/ y vuelve "
+             "a correr")
+    if pendientes:
+        print("  OK [%d PNG de origen en el telefono]"
+              % len(pendientes))
+    # 4) Procesar y hornear solo los pendientes.
+    print("== Procesar (removeBg tol 30 + recorte + max 140x100) ==")
+    for origen, nombre, autos in pendientes:
+        src = os.path.join(PULL_DIR, origen)
+        dst = os.path.join(LOGOS_DIR, nombre + ".png")
+        w0, h0, w1, h1 = procesar_logo(src, dst)
+        print("  %-18s %4dx%-4d -> %3dx%-3d  %s  (%s)"
+              % (origen, w0, h0, w1, h1, dst,
+                 ", ".join(autos)))
+    # 5) Verificar los 17 autos en cars.bin (best effort).
+    print("== Verificar autos en cars.bin ==")
+    try:
+        r = run(["strings", "-e", "l", CARS_BIN], "strings cars.bin")
+        texto = r.stdout
+        for auto in AUTOS:
+            if auto in texto:
+                print("  OK [%s en cars.bin]" % auto)
+            else:
+                print("  AVISO [%s NO aparece en cars.bin: revisa "
+                      "el nombre interno antes de instalar]"
+                      % auto)
+    except SystemExit:
+        raise
+    except Exception as e:
+        print("  (no se pudo verificar con strings: %s)" % e)
+        print("  (los nombres se confirmaron el 7 dic con strings; "
+              "si el mapa no cuadra, el sub-logo simplemente no "
+              "se muestra y cae al logo de marca)")
+    print("LISTO. %d PNG horneados en %s (Top Secret NO se horneo)."
+          % (len(LOGOS), LOGOS_DIR))
+    print("  Siguiente: python3 trabajo/instalar_sublogo.txt")
+
+
+if __name__ == "__main__":
+    main()

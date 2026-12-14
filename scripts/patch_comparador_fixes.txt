@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIXES DEL COMPARADOR (2 dic):
+1) Fondo oscuro del diálogo (las letras blancas no se veían en fondo blanco).
+   -> Ya aplicado en SizeCompare.smali (se copia de nuevo con el parche).
+2) Marco ROJO en los lienzos del comparador (límites del canvas claros).
+   -> Ya aplicado en SizeCompare.smali.
+3) Recorte de alerón/antena en el bbox: las puntas finas (alerón, antena)
+   ya no inflan la caja, así el cuerpo del auto no se comprime.
+   -> Se recorta en ImageProc.bbox(): los bordes superior e izquierdo
+   (trasero) con muy pocos píxeles opacos se ignoran.
+Requiere: SizeCompare.smali actualizado en trabajo/ + patch_comparador_totalfix.txt
+ya corrido una vez (los .smali de SizeCompare ya están en su lugar).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_comparador_fixes.txt
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+TRABAJO = "trabajo"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_cmpfixes"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+# ---------------------------------------------------------------- 1) SizeCompare actualizado
+print("== SizeCompare ==")
+src = os.path.join(TRABAJO, "SizeCompare.smali")
+dst = os.path.join(BASE, "SizeCompare.smali")
+if not os.path.exists(src):
+    print("ERROR: falta SizeCompare.smali en trabajo/")
+    sys.exit(1)
+shutil.copy2(src, dst)
+print("  OK [copia SizeCompare.smali]")
+
+# ---------------------------------------------------------------- 2) ImageProc.bbox: recorte de bordes ralos
+IP = os.path.join(BASE, "ImageProc.smali")
+print("== ImageProc.bbox ==")
+backup(IP)
+s = read(IP)
+# Aumentar .locals de bbox de 9 a 13
+old_loc = ".method static bbox([III)[I\n    .locals 9"
+new_loc = ".method static bbox([III)[I\n    .locals 13"
+n = s.count(old_loc)
+if n != 1:
+    print("ERROR [bbox-locals]: ancla aparece %d veces" % n); sys.exit(1)
+s = s.replace(old_loc, new_loc, 1)
+print("  OK [bbox-locals]")
+# Insertar el recorte entre :cond_6 y filled-new-array
+old_trim = """    :cond_6
+    filled-new-array {v4, v5, v0, v2}, [I"""
+new_trim = """    :cond_6
+    # --- recorte de bordes ralos (alerón/antena): superior (v5) e izquierdo (v4) ---
+    # tope superior: umbral = ancho/20, max recorte = alto/4
+    sub-int v9, v0, v4
+
+    div-int/lit8 v9, v9, 0x14
+
+    sub-int v10, v2, v5
+
+    div-int/lit8 v10, v10, 0x4
+
+    const/4 v11, 0x0
+
+    :trim_top
+    if-ge v11, v10, :trim_top_done
+
+    if-ge v5, v2, :trim_top_done
+
+    const/4 v1, 0x0
+
+    move v6, v4
+
+    :trim_top_cnt
+    if-gt v6, v0, :trim_top_cnt_done
+
+    mul-int v7, v5, p1
+
+    add-int/2addr v7, v6
+
+    aget v7, p0, v7
+
+    ushr-int/lit8 v7, v7, 0x18
+
+    const/16 v8, 0xa
+
+    if-le v7, v8, :trim_top_next
+
+    add-int/lit8 v1, v1, 0x1
+
+    :trim_top_next
+    add-int/lit8 v6, v6, 0x1
+
+    goto :trim_top_cnt
+
+    :trim_top_cnt_done
+    if-ge v1, v9, :trim_top_done
+
+    add-int/lit8 v5, v5, 0x1
+
+    add-int/lit8 v11, v11, 0x1
+
+    goto :trim_top
+
+    :trim_top_done
+    # tope izquierdo (trasero): umbral = alto/20, max recorte = ancho/4
+    sub-int v9, v2, v5
+
+    div-int/lit8 v9, v9, 0x14
+
+    sub-int v10, v0, v4
+
+    div-int/lit8 v10, v10, 0x4
+
+    const/4 v11, 0x0
+
+    :trim_left
+    if-ge v11, v10, :trim_left_done
+
+    if-ge v4, v0, :trim_left_done
+
+    const/4 v1, 0x0
+
+    move v3, v5
+
+    :trim_left_cnt
+    if-gt v3, v2, :trim_left_cnt_done
+
+    mul-int v7, v3, p1
+
+    add-int/2addr v7, v4
+
+    aget v7, p0, v7
+
+    ushr-int/lit8 v7, v7, 0x18
+
+    const/16 v8, 0xa
+
+    if-le v7, v8, :trim_left_next
+
+    add-int/lit8 v1, v1, 0x1
+
+    :trim_left_next
+    add-int/lit8 v3, v3, 0x1
+
+    goto :trim_left_cnt
+
+    :trim_left_cnt_done
+    if-ge v1, v9, :trim_left_done
+
+    add-int/lit8 v4, v4, 0x1
+
+    add-int/lit8 v11, v11, 0x1
+
+    goto :trim_left
+
+    :trim_left_done
+    filled-new-array {v4, v5, v0, v2}, [I"""
+n = s.count(old_trim)
+if n != 1:
+    print("ERROR [bbox-trim]: ancla aparece %d veces" % n); sys.exit(1)
+s = s.replace(old_trim, new_trim, 1)
+write(IP, s)
+print("  OK [bbox-trim]")
+print("LISTO. Marca: cond_cmpfixes")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

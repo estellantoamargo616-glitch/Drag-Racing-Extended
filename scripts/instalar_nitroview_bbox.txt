@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR NITROVIEW POR BBOX — la vista previa del nitro encuadra el
+BBOX DEL CONTENIDO (como el juego), no el bitmap completo (5 dic 2026).
+
+PROBLEMA (medido en juego, 2026-12-05):
+  La vista previa del NitroView ajustaba el BITMAP COMPLETO a la vista,
+  pero el juego ajusta el BBOX DEL CONTENIDO (la "llave de oro": el
+  juego escala por el bbox del contenido, no por el bitmap). Si el PNG
+  trae aire transparente alrededor, las escalas no coinciden y la flama
+  queda desfasada. Comprobado con el _R_ (Tramontana):
+    - chiquito (nitro -46,45): flama 52 px a la IZQUIERDA y 32 px
+      ABAJO del escape en carrera.
+    - tamano RX8 (nitro -38,15): flama 7 px a la IZQUIERDA y 48 px
+      ARRIBA del escape.
+  La Y CAMBIA DE DIRECCION con el tamano, asi que un offset fijo NO
+  sirve (el instalador instalar_nitroview_offset.txt, con (+26,-15),
+  era solo para un tamano y es incorrecto en general: NO correrlo).
+
+FIX (este instalador):
+  En onSizeChanged se calcula el bbox del contenido del bitmap
+  (rectangulo minimo de pixeles con alpha > 10, metodo nuevo
+  contentBbox()) y se encuadra EL BBOX, no el bitmap completo:
+    scale = min(w / bboxW, h / bboxH)
+    ox = (w - bboxW*scale)/2 - bboxL*scale
+    oy = (h - bboxH*scale)/2 - bboxT*scale
+  Las coordenadas de lienzo siguen siendo pixeles del bitmap
+  (sx/sy/bx/by no cambian), asi que flameL/flameT/setFlame NO se
+  tocan: su anclaje (con los parches verificados recal40/desvio50
+  del vivo) se conserva tal cual. Solo cambia COMO se encuadra.
+  Resultado: al tocar el escape en la vista previa, el nitro que
+  resulte pone la flama en el escape en carrera, sea el auto
+  chiquito o tamano RX8, sin correccion manual.
+
+METODO: parche smali directo (no se recompila Java).
+  El instalador de WheelPicker (instalar_wheelpicker_scroll.txt)
+  SALTA a proposito el NitroView.smali porque el vivo trae parches
+  (puntero + recal40 + desvio50) que se perderian al recompilar
+  desde el Java viejo. Este parche solo toca onSizeChanged, agrega
+  el metodo contentBbox() y 5 campos (bboxL/T/R/B, bboxDone), y NO
+  toca flameL/flameT/setFlame (se verifica al final contra el
+  respaldo: si cambiaron, se restaura y se aborta).
+  Si el parche de offset fijo (instalar_nitroview_offset.txt) ya
+  estuviera aplicado (marca nitroviewoffset), este instalador se
+  niega a correr: hay que restaurar primero el NitroView.smali
+  desde su respaldo .antes_nitroviewoffset (el offset fijo y el
+  encuadre por bbox son incompatibles: el segundo reemplaza al
+  primero).
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_nitroview_bbox.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Prueba: crea un auto CHIQUITO, toca el escape en el NitroView y corre;
+  luego crea uno TAMANO RX8, toca el escape y corre. En ambos la
+  flama debe caer en el escape en carrera sin corregir a mano.
+"""
+import os, re, shutil, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_nitroviewbbox"
+MARK = "nitroviewbbox"
+OFFSET_MARK = "nitroviewoffset"
+
+# Campos nuevos del bbox (rectangulo del contenido, pixeles del bitmap).
+FIELDS = """.field bboxB:I
+
+.field bboxDone:Z
+
+.field bboxL:I
+
+.field bboxR:I
+
+.field bboxT:I
+
+"""
+
+# onSizeChanged nuevo (cuerpo completo, sin la linea .method ni .end method).
+# Encuadra el bbox del contenido, no el bitmap completo. p1=w, p2=h.
+ON_SIZE_CHANGED_BODY = """    .locals 5
+
+    iget-boolean v0, p0, Lcom/mod/WheelPicker$NitroView;->fitted:Z
+
+    if-nez v0, :cond_0
+
+    if-lez p1, :cond_0
+
+    if-lez p2, :cond_0
+
+    invoke-direct {p0}, Lcom/mod/WheelPicker$NitroView;->contentBbox()V
+
+    iget v0, p0, Lcom/mod/WheelPicker$NitroView;->bboxR:I
+
+    iget v1, p0, Lcom/mod/WheelPicker$NitroView;->bboxL:I
+
+    sub-int v0, v0, v1
+
+    add-int/lit8 v0, v0, 0x1
+
+    int-to-float v0, v0
+
+    iget v1, p0, Lcom/mod/WheelPicker$NitroView;->bboxB:I
+
+    iget v2, p0, Lcom/mod/WheelPicker$NitroView;->bboxT:I
+
+    sub-int v1, v1, v2
+
+    add-int/lit8 v1, v1, 0x1
+
+    int-to-float v1, v1
+
+    int-to-float p1, p1
+
+    div-float v2, p1, v0
+
+    int-to-float p2, p2
+
+    div-float v3, p2, v1
+
+    invoke-static {v2, v3}, Ljava/lang/Math;->min(FF)F
+
+    move-result v2
+
+    iput v2, p0, Lcom/mod/WheelPicker$NitroView;->scale:F
+
+    mul-float v3, v0, v2
+
+    sub-float v3, p1, v3
+
+    const/high16 v4, 0x40000000    # 2.0f
+
+    div-float v3, v3, v4
+
+    iget v0, p0, Lcom/mod/WheelPicker$NitroView;->bboxL:I
+
+    int-to-float v0, v0
+
+    mul-float v0, v0, v2
+
+    sub-float v3, v3, v0
+
+    iput v3, p0, Lcom/mod/WheelPicker$NitroView;->ox:F
+
+    mul-float v3, v1, v2
+
+    sub-float v3, p2, v3
+
+    div-float v3, v3, v4
+
+    iget v1, p0, Lcom/mod/WheelPicker$NitroView;->bboxT:I
+
+    int-to-float v1, v1
+
+    mul-float v1, v1, v2
+
+    sub-float v3, v3, v1
+
+    iput v3, p0, Lcom/mod/WheelPicker$NitroView;->oy:F
+
+    const/4 v0, 0x1
+
+    iput-boolean v0, p0, Lcom/mod/WheelPicker$NitroView;->fitted:Z
+
+    :cond_0
+    return-void
+"""
+
+# Metodo nuevo contentBbox(): rectangulo minimo de pixeles con alpha > 10.
+# Si el bitmap es todo transparente, usa el bitmap completo.
+CONTENT_BBOX_METHOD = """.method private contentBbox()V
+    .locals 10
+
+    iget-boolean v9, p0, Lcom/mod/WheelPicker$NitroView;->bboxDone:Z
+
+    if-nez v9, :cond_return
+
+    const/4 v9, 0x1
+
+    iput-boolean v9, p0, Lcom/mod/WheelPicker$NitroView;->bboxDone:Z
+
+    iget-object v9, p0, Lcom/mod/WheelPicker$NitroView;->bmp:Landroid/graphics/Bitmap;
+
+    invoke-virtual {v9}, Landroid/graphics/Bitmap;->getWidth()I
+
+    move-result v1
+
+    iget-object v9, p0, Lcom/mod/WheelPicker$NitroView;->bmp:Landroid/graphics/Bitmap;
+
+    invoke-virtual {v9}, Landroid/graphics/Bitmap;->getHeight()I
+
+    move-result v2
+
+    move v3, v1
+
+    move v4, v2
+
+    const/4 v5, -0x1
+
+    const/4 v6, -0x1
+
+    const/4 v7, 0x0
+
+    :loop_y
+    if-ge v7, v2, :end_y
+
+    const/4 v8, 0x0
+
+    :loop_x
+    if-ge v8, v1, :end_x
+
+    iget-object v9, p0, Lcom/mod/WheelPicker$NitroView;->bmp:Landroid/graphics/Bitmap;
+
+    invoke-virtual {v9, v8, v7}, Landroid/graphics/Bitmap;->getPixel(II)I
+
+    move-result v9
+
+    ushr-int/lit8 v9, v9, 0x18
+
+    add-int/lit8 v9, v9, -0xb
+
+    if-ltz v9, :next_x
+
+    if-ge v8, v3, :check_r
+
+    move v3, v8
+
+    :check_r
+    if-le v8, v5, :check_t
+
+    move v5, v8
+
+    :check_t
+    if-ge v7, v4, :check_b
+
+    move v4, v7
+
+    :check_b
+    if-le v7, v6, :next_x
+
+    move v6, v7
+
+    :next_x
+    add-int/lit8 v8, v8, 0x1
+
+    goto :loop_x
+
+    :end_x
+    add-int/lit8 v7, v7, 0x1
+
+    goto :loop_y
+
+    :end_y
+    if-gez v5, :store
+
+    const/4 v3, 0x0
+
+    const/4 v4, 0x0
+
+    add-int/lit8 v5, v1, -0x1
+
+    add-int/lit8 v6, v2, -0x1
+
+    :store
+    iput v3, p0, Lcom/mod/WheelPicker$NitroView;->bboxL:I
+
+    iput v4, p0, Lcom/mod/WheelPicker$NitroView;->bboxT:I
+
+    iput v5, p0, Lcom/mod/WheelPicker$NitroView;->bboxR:I
+
+    iput v6, p0, Lcom/mod/WheelPicker$NitroView;->bboxB:I
+
+    :cond_return
+    return-void
+.end method
+"""
+
+
+def metodo(txt, nombre):
+    m = re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)",
+        txt, re.S)
+    return m
+
+
+def texto_metodo(txt, nombre):
+    m = metodo(txt, nombre)
+    return None if m is None else txt[m.start():m.end()]
+
+
+def main():
+    if not os.path.exists(P):
+        print("ERROR: no está", P); sys.exit(1)
+    with open(P, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    if MARK in txt:
+        print("El encuadre por bbox del NitroView ya está aplicado "
+              "(marca %s). Nada que hacer." % MARK)
+        return 0
+    if OFFSET_MARK in txt:
+        print("ERROR: el parche de offset FIJO (instalar_nitroview_offset.txt,"
+              " marca %s) ya está aplicado en este archivo." % OFFSET_MARK)
+        print("Ese offset y el encuadre por bbox son incompatibles (el bbox")
+        print("lo reemplaza). Restaura primero el NitroView.smali desde su")
+        print("respaldo %s.antes_nitroviewoffset y vuelve a correr este" % P)
+        print("instalador.")
+        sys.exit(1)
+    if not os.path.exists(BAK):
+        shutil.copy2(P, BAK)
+        print("Respaldo:", BAK)
+
+    # Guardar el anclaje actual (flameL/flameT/setFlame) para verificar
+    # al final que NO se tocó.
+    anclaje_orig = {}
+    for nombre in ("flameL", "flameT", "setFlame"):
+        t = texto_metodo(txt, nombre)
+        if t is None:
+            print("ERROR: no se halló el método %s" % nombre); sys.exit(1)
+        anclaje_orig[nombre] = t
+
+    # ---------- [1/4] Campos del bbox ----------
+    if ".field bboxL" in txt:
+        print("  campos bbox ya presentes, no se agregan.")
+    else:
+        ancla = "# instance fields\n"
+        if ancla in txt:
+            txt = txt.replace(ancla, ancla + FIELDS, 1)
+        elif "# direct methods" in txt:
+            txt = txt.replace("# direct methods", FIELDS + "# direct methods", 1)
+        else:
+            print("ERROR: no se halló dónde agregar los campos del bbox")
+            sys.exit(1)
+        print("OK [1/4] campos bboxL/bboxT/bboxR/bboxB/bboxDone agregados.")
+
+    # ---------- [2/4] onSizeChanged: encuadre por bbox ----------
+    m = metodo(txt, "onSizeChanged")
+    if not m:
+        print("ERROR: no se halló el método onSizeChanged"); sys.exit(1)
+    head, _body, tail = m.group(1), m.group(2), m.group(3)
+    txt = txt[:m.start()] + head + ON_SIZE_CHANGED_BODY + tail + txt[m.end():]
+    print("OK [2/4] onSizeChanged() reescrito: encuadra el bbox del contenido.")
+
+    # ---------- [3/4] Metodo nuevo contentBbox() ----------
+    if re.search(r"\.method[^\n]*\bcontentBbox\b", txt):
+        print("  método contentBbox() ya presente, no se agrega.")
+    else:
+        m = metodo(txt, "onSizeChanged")
+        if not m:
+            print("ERROR: no se halló onSizeChanged para insertar contentBbox")
+            sys.exit(1)
+        txt = txt[:m.end()] + "\n" + CONTENT_BBOX_METHOD + txt[m.end():]
+        print("OK [3/4] método contentBbox() agregado.")
+
+    # ---------- [4/4] Verificación ----------
+    # a) El anclaje (flameL/flameT/setFlame) NO debe haber cambiado.
+    for nombre, orig in anclaje_orig.items():
+        ahora = texto_metodo(txt, nombre)
+        if ahora != orig:
+            print("ERROR: el método %s cambió (no debía tocarse). "
+                  "Restaurando respaldo." % nombre)
+            shutil.copy2(BAK, P)
+            sys.exit(1)
+    print("OK [4/4] verificación: flameL/flameT/setFlame intactos "
+          "(anclaje del vivo conservado).")
+    # b) El encuadre por bbox está presente y completo.
+    m = metodo(txt, "onSizeChanged")
+    if not m or "contentBbox" not in m.group(2) or "bboxR" not in m.group(2):
+        print("ERROR: onSizeChanged no referencia contentBbox/bboxR; "
+              "restaurando respaldo.")
+        shutil.copy2(BAK, P)
+        sys.exit(1)
+    for pedazo in (".method private contentBbox()V", ".field bboxL", ".field bboxT",
+                   ".field bboxR", ".field bboxB", ".field bboxDone",
+                   "getPixel", "0x18"):
+        if pedazo not in txt:
+            print("ERROR: falta %r tras el parche; restaurando respaldo." % pedazo)
+            shutil.copy2(BAK, P)
+            sys.exit(1)
+    print("Verificación: contentBbox() y campos bbox presentes; "
+          "onSizeChanged encuadra el bbox.")
+
+    txt = ("# %s: encuadre por bbox del contenido (como el juego), "
+           "5 dic 2026\n" % MARK) + txt
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print("PARCHE BBOX NITROVIEW APLICADO en", P)
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Prueba: crea un auto CHIQUITO, toca el escape en el NitroView y corre;")
+    print("luego uno TAMANO RX8, toca el escape y corre. En ambos la flama")
+    print("debe caer en el escape en carrera sin corregir a mano.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

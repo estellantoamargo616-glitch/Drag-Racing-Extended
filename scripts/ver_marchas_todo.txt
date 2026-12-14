@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER MARCHAS TODO (7 dic 2026). Volcado de diagnostico: muestra, para
+cada auto de cars.bin (110 originales, leido directo del PC) y de
+cars_extra.bin (creados, bajado por adb), su nombre interno, numero de
+marchas y los floats de marchas tal como estan en el REGISTRO.
+
+Para que sirve: el Jetta_VR6_24v_Mk4 salio con marchas
+3.8150, 0.7870, 0.1624, 0.0335, 0.0069. La formula de CarBuilder.build
+es marcha[i] = g1 * (gN/g1)^(i/(n-1)), donde g1 y gN son la primera y
+la ULTIMA marcha de la plantilla. Con g1=3.815 y gN=0.0069 la formula
+reproduce exactamente esas marchas malas. Este volcado busca que auto
+tiene 1a marcha 3.815 y que auto tiene una ultima marcha ~0.0069, para
+identificar la plantilla que uso el Jetta y de donde salio el 0.0069.
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_marchas_todo.txt [filtro]
+Sin filtro muestra todos; con filtro solo los que contengan ese texto.
+"""
+import os
+import struct
+import subprocess
+import sys
+
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+EXTRA_PHONE = "/sdcard/addcars/cars_extra.bin"
+EXTRA_LOCAL = "/tmp/cars_extra_ver2.bin"
+
+
+def le_int(d, o):
+    return struct.unpack_from("<i", d, o)[0]
+
+
+def le_float(d, o):
+    return struct.unpack_from("<f", d, o)[0]
+
+
+def read_utf(d, o):
+    n = ((d[o] & 0xFF) << 8) | (d[o + 1] & 0xFF)
+    o += 2
+    s = d[o:o + n].decode("utf-16-le", errors="replace")
+    return s, o + n
+
+
+def skip_rest(d, o, n_gear):
+    # o apunta al primer float de marchas
+    o = o + 4 * n_gear
+    m = le_int(d, o)
+    o += 4 + 8 * m
+    o += 48
+    o += 63
+    _lg, o = read_utf(d, o)
+    _e1, o = read_utf(d, o)
+    _e2, o = read_utf(d, o)
+    o += 20
+    _w1, o = read_utf(d, o)
+    _w2, o = read_utf(d, o)
+    o += 8
+    o += 28
+    o += 1
+    o += 4
+    return o
+
+
+def dump(d, count, start, filtro, tag):
+    o = start
+    for i in range(count):
+        nm, o = read_utf(d, o)
+        _desc, o = read_utf(d, o)
+        o += 40
+        n_gear = le_int(d, o)
+        gear_off = o + 4
+        gears = [le_float(d, gear_off + g * 4) for g in range(n_gear)]
+        if (not filtro) or (filtro.lower() in nm.lower()):
+            print("%s idx %d %s: nGear=%d marchas=%s" % (
+                tag, i, nm, n_gear,
+                ", ".join("%.4f" % g for g in gears)))
+        o = skip_rest(d, gear_off, n_gear)
+    return o
+
+
+def main():
+    filtro = sys.argv[1] if len(sys.argv) > 1 else ""
+    d = open(CARS_BIN, "rb").read()
+    count = le_int(d, 8)
+    print("== cars.bin: %d bytes, %d registros ==" % (len(d), count))
+    end = dump(d, count, 12, filtro, "orig")
+    print("fin cars.bin en %d de %d" % (end, len(d)))
+    r = subprocess.run(
+        ["adb", "pull", EXTRA_PHONE, EXTRA_LOCAL],
+        capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(EXTRA_LOCAL):
+        print("ERROR: no se pudo bajar", EXTRA_PHONE)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    d2 = open(EXTRA_LOCAL, "rb").read()
+    count2 = le_int(d2, 0)
+    print("== cars_extra.bin: %d bytes, %d registros ==" % (len(d2), count2))
+    end2 = dump(d2, count2, 4, filtro, "creado")
+    print("fin cars_extra.bin en %d de %d" % (end2, len(d2)))
+
+
+if __name__ == "__main__":
+    main()

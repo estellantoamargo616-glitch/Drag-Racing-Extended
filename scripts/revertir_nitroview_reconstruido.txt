@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+REVERT DE LA RECONSTRUCCION DEL NITROVIEW — 6 dic 2026.
+SINTOMA (5 dic 05:53, Melissa): despues del build con la reconstruccion
+del NitroView (instalar_nitroview_reconstruido.txt, 04:53), la PANTALLA
+DE CARGA DE LA CARRERA se queda pegada CON TODOS LOS AUTOS. El logcat
+no muestra crash del juego (solo el error de red ya conocido). El juego
+si abre, asi que classes5.dex carga; la carrera se queda esperando.
+SOSPECHOSOS: (1) el NitroView compilado desde Java con stubs;
+(2) el +35 en CarForm$5 (punto de insercion o registros);
+(3) otra causa: el Jetta borrado y el auto seleccionado (precedente
+27 nov: playerSelectedCarIdx queda en el borrado) — pero pasa con
+todos los autos.
+
+QUE HACE ESTE SCRIPT:
+  Restaura WheelPicker$NitroView.smali desde .antes_reconstruido y
+  CarForm$5.smali desde .antes_nitro35 (los respaldos que dejo el
+  instalador). NO toca ningun otro archivo. Si el revert arregla la
+  carga, el culpable es uno de los dos parches y se re-aplican de uno
+  en uno para aislarlo.
+  - Verifica que AMBOS respaldos existan ANTES de tocar nada; si falta
+    alguno, aborta limpio sin escribir (exit 1).
+  - Idempotente: si ya esta revertido (md5 del NitroView igual al
+    respaldo y CarForm$5 sin la marca), lo detecta y no hace nada.
+  - Los respaldos se CONSERVAN (no se borran), asi el instalador se
+    puede volver a correr despues para re-aplicar de uno en uno.
+Uso (desde la raiz del proyecto):
+  python3 trabajo/revertir_nitroview_reconstruido.txt           # revierte
+  python3 trabajo/revertir_nitroview_reconstruido.txt --check   # solo diagnostico
+Despues del revert: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego: la carrera debe cargar con un original (p.ej. el Elise).
+"""
+import os, sys, shutil, hashlib
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+NV = os.path.join(BASE, "WheelPicker$NitroView.smali")
+NV_BAK = NV + ".antes_reconstruido"
+CF5 = os.path.join(BASE, "CarForm$5.smali")
+CF5_BAK = CF5 + ".antes_nitro35"
+MARK35 = "nitro_truck_fin_35"
+
+def md5(p):
+    h = hashlib.md5()
+    with open(p, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def check():
+    """Diagnostico: estado actual de los dos parches. No escribe nada."""
+    print("== Diagnostico reconstruccion NitroView ==")
+    nv_bak = os.path.exists(NV_BAK)
+    cf5_bak = os.path.exists(CF5_BAK)
+    print("  respaldo NitroView (.antes_reconstruido):", "EXISTE" if nv_bak else "FALTA")
+    print("  respaldo CarForm$5 (.antes_nitro35):    ", "EXISTE" if cf5_bak else "FALTA")
+    if os.path.exists(NV):
+        if nv_bak:
+            if md5(NV) == md5(NV_BAK):
+                print("  NitroView actual: VIEJO (igual al respaldo = revertido)")
+            else:
+                print("  NitroView actual: RECONSTRUIDO (md5 distinto al respaldo)")
+        else:
+            print("  NitroView actual: no se puede comparar (falta el respaldo)")
+    else:
+        print("  NitroView actual: FALTA el archivo vivo", NV)
+    if os.path.exists(CF5):
+        s = read(CF5)
+        if MARK35 in s:
+            print("  CarForm$5: +35 de camiones APLICADO (marca nitro_truck_fin_35 presente)")
+        else:
+            print("  CarForm$5: +35 de camiones NO aplicado (sin marca = revertido)")
+    else:
+        print("  CarForm$5: FALTA el archivo vivo", CF5)
+    return nv_bak, cf5_bak
+
+def main():
+    check_only = len(sys.argv) > 1 and sys.argv[1] == "--check"
+    nv_bak, cf5_bak = check()
+    if check_only:
+        print("Diagnostico listo (no se toco nada).")
+        return 0
+
+    print("== Revert reconstruccion NitroView ==")
+    # Aborto limpio: verificar AMBOS respaldos ANTES de tocar nada.
+    if not nv_bak or not cf5_bak:
+        faltan = []
+        if not nv_bak:
+            faltan.append(NV_BAK)
+        if not cf5_bak:
+            faltan.append(CF5_BAK)
+        print("ERROR: faltan respaldos, NO se revierte nada:")
+        for f in faltan:
+            print("  falta:", f)
+        print("Avisa con esta salida y se ajusta (sin los respaldos no se")
+        print("puede restaurar el NitroView ni el CarForm$5 viejos).")
+        return 1
+    if not os.path.exists(NV) or not os.path.exists(CF5):
+        print("ERROR: falta un archivo vivo, NO se revierte nada:")
+        if not os.path.exists(NV):
+            print("  falta:", NV)
+        if not os.path.exists(CF5):
+            print("  falta:", CF5)
+        return 1
+
+    hecho = 0
+    # A) NitroView
+    if md5(NV) == md5(NV_BAK):
+        print("  NitroView ya revertido (md5 igual al respaldo, se salta)")
+    else:
+        shutil.copy2(NV_BAK, NV)
+        print("  OK [NitroView restaurado desde .antes_reconstruido]")
+        hecho += 1
+    # B) CarForm$5 (+35)
+    if MARK35 not in read(CF5):
+        print("  CarForm$5 ya revertido (sin marca +35, se salta)")
+    else:
+        shutil.copy2(CF5_BAK, CF5)
+        print("  OK [CarForm$5 restaurado desde .antes_nitro35]")
+        hecho += 1
+
+    if hecho == 0:
+        print("REVERT YA APLICADO: los dos archivos ya estaban en su estado viejo.")
+    else:
+        print("REVERT LISTO (%d archivo(s) restaurado(s))." % hecho)
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Verificar en juego: la carrera debe cargar con un original (p.ej. el Elise).")
+    print("Si la carga vuelve a funcionar, el culpable es uno de los dos")
+    print("parches: se re-aplican de uno en uno para aislarlo.")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

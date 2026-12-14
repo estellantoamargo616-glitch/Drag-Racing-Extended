@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ESCALA DE TAMAÑO: el VUHL salió chiquito (contenido 245x89 vs Elise 270x95)
+porque composeCar escala por la distancia entre ruedas, no por el contenido.
+Este parche agrega un multiplicador ImageProc.sizeScale (por defecto 1.0)
+que se aplica al fitScale final en composeCar, y un campo "Escala" en el
+selector de tamaño (0.5 - 2.0, por defecto 1.0). Con Escala 1.2 el auto
+sale 20% más grande; con 0.8, 20% más chico.
+Requiere los parches de tamaño ya aplicados.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_tamano_escala.txt
+Respaldo .antes_escala de cada archivo que toca.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_escala"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+def rep_once(path, old, new, tag):
+    s = read(path)
+    n = s.count(old)
+    if n != 1:
+        print("ERROR [%s]: ancla aparece %d veces (se esperaba 1) en %s" % (tag, n, path))
+        sys.exit(1)
+    write(path, s.replace(old, new, 1))
+    print("  OK [%s]" % tag)
+
+# ---------------------------------------------------------------- ImageProc
+IP = os.path.join(BASE, "ImageProc.smali")
+print("== ImageProc ==")
+backup(IP)
+# 1) campo sizeScale
+rep_once(IP,
+    ".field public static fitScale:D",
+    ".field public static fitScale:D\n\n.field public static sizeScale:D",
+    "ip-campo-escala")
+# 2) inicializar a 1.0 en <clinit>
+rep_once(IP,
+    """.method static constructor <clinit>()V
+    .locals 0
+
+    return-void
+.end method""",
+    """.method static constructor <clinit>()V
+    .locals 2
+
+    const-wide v0, 0x3ff0000000000000L    # 1.0
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    return-void
+.end method""",
+    "ip-clinit-escala")
+# 3) multiplicar el fitScale final por sizeScale en composeCar
+rep_once(IP,
+    """    :cond_c
+    sput-wide v6, Lcom/mod/ImageProc;->fitScale:D""",
+    """    :cond_c
+    sget-wide v4, Lcom/mod/ImageProc;->sizeScale:D
+
+    mul-double/2addr v6, v4
+
+    sput-wide v6, Lcom/mod/ImageProc;->fitScale:D""",
+    "ip-aplica-escala")
+
+# ---------------------------------------------------------------- CarForm: estático + UI + lectura
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+s = read(CF)
+# 1) estático sizeScaleEdit
+if "sizeScaleEdit" not in s:
+    a = s.find(".field public static sizeHEdit:Landroid/widget/EditText;")
+    if a < 0:
+        print("ERROR: no se halló sizeHEdit"); sys.exit(1)
+    b = s.find("\n", a) + 1
+    s = s[:b] + ".field public static sizeScaleEdit:Landroid/widget/EditText;\n" + s[b:]
+    write(CF, s)
+    print("  OK [cf-estatico-escala]")
+else:
+    print("  sizeScaleEdit ya existe")
+# 2) UI: campo Escala después del Alto (antes del CarForm$7)
+s = read(CF)
+anchor = """    sput-object v9, Lcom/mod/CarForm;->sizeHEdit:Landroid/widget/EditText;
+"""
+if anchor not in s:
+    print("ERROR: no se halló el sput de sizeHEdit"); sys.exit(1)
+ESCALA_UI = anchor + """
+    const-string v3, "Escala (0.5 - 2.0)"
+
+    invoke-static {p1, v3}, Lcom/mod/CarForm;->label(Landroid/app/Activity;Ljava/lang/String;)Landroid/widget/TextView;
+
+    move-result-object v0
+
+    invoke-virtual {v6, v0}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    const-string v3, "1.0"
+
+    const/16 v5, 0x2002
+
+    invoke-static {p1, v3, v5, v3}, Lcom/mod/CarForm;->edit(Landroid/app/Activity;Ljava/lang/String;ILjava/lang/String;)Landroid/widget/EditText;
+
+    move-result-object v9
+
+    const/4 v7, -0x1
+
+    const/4 v5, -0x2
+
+    invoke-static {v7, v5}, Lcom/mod/CarForm;->lp(II)Landroid/widget/LinearLayout$LayoutParams;
+
+    move-result-object v8
+
+    invoke-virtual {v6, v9, v8}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    sput-object v9, Lcom/mod/CarForm;->sizeScaleEdit:Landroid/widget/EditText;
+"""
+s = s.replace(anchor, ESCALA_UI, 1)
+write(CF, s)
+print("  OK [cf-ui-escala]")
+# 3) leer la escala en applySize() antes de :cond_done
+s = read(CF)
+if "sizeScaleEdit" in s and "parseDouble" not in s:
+    a = s.find("    :cond_done\n    return-void\n.end method", s.find("applySize()V"))
+    if a < 0:
+        print("ERROR: no se halló el final de applySize"); sys.exit(1)
+    ESCALA_LEE = """    sget-object v0, Lcom/mod/CarForm;->sizeScaleEdit:Landroid/widget/EditText;
+
+    if-eqz v0, :cond_done
+
+    invoke-virtual {v0}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/String;->length()I
+
+    move-result v1
+
+    if-eqz v1, :cond_done
+
+    invoke-static {v0}, Ljava/lang/Double;->parseDouble(Ljava/lang/String;)D
+
+    move-result-wide v0
+
+    const-wide v2, 0x3fe0000000000000L    # 0.5
+
+    cmpl-double v4, v0, v2
+
+    if-ltz v4, :cond_esclo
+
+    const-wide v2, 0x4000000000000000L    # 2.0
+
+    cmpg-double v4, v0, v2
+
+    if-gtz v4, :cond_eschi
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    goto :cond_done
+
+    :cond_esclo
+    const-wide v0, 0x3fe0000000000000L    # 0.5
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    goto :cond_done
+
+    :cond_eschi
+    const-wide v0, 0x4000000000000000L    # 2.0
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+"""
+    s = s[:a] + ESCALA_LEE + s[a:]
+    write(CF, s)
+    print("  OK [cf-lee-escala]")
+else:
+    print("  lectura de escala ya existe o no aplica")
+
+print("LISTO. Marca: cond_tamano_escala")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

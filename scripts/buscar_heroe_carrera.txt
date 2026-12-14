@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR HEROE CARRERA — diagnóstico (2 dic).
+Por qué el nitro aparece en Probar pero no en la carrera real.
+Busca cómo RaceView obtiene el auto héroe en una carrera real
+(vs el modo de prueba que usa el Car del tuner directo).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_heroe_carrera.txt
+"""
+import os, re, glob
+
+BASE = "dec_totalfix/smali_classes2"
+
+def mostrar(archivo, patron, antes=200, despues=700, titulo=""):
+    if not os.path.exists(archivo):
+        print("NO EXISTE:", archivo); return
+    with open(archivo, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    print("\n=== %s ===" % titulo)
+    n = 0
+    for m in re.finditer(patron, txt):
+        ini = txt.rfind("\n", 0, max(0, m.start() - antes)) + 1
+        fin = txt.find("\n", m.end() + despues)
+        if fin < 0: fin = len(txt)
+        print("---", archivo)
+        print(txt[ini:fin][:1400])
+        print()
+        n += 1
+        if n >= 5:
+            print("  (... más, cortado ...)")
+            break
+
+# 1) RaceView.init: cómo obtiene el héroe
+rv = glob.glob(BASE + "/**/RaceView.smali", recursive=True)
+print("RaceView archivos:", rv)
+for f in rv:
+    mostrar(f, r"getSelectedCar|getPlayerCar|getHeroCar|getCarPreloaded",
+            antes=300, despues=500, titulo="1) RaceView héroe")
+
+# 2) PlayerLayer.getPlayerCar (el que carga el Car del caché)
+pl = BASE + "/com/creativemobile/engine/game/PlayerLayer.smali"
+if not os.path.exists(pl):
+    cands = glob.glob(BASE + "/**/PlayerLayer.smali", recursive=True)
+    pl = cands[0] if cands else pl
+print("\nPlayerLayer:", pl)
+mostrar(pl, r"\.method public getPlayerCar\(I\)",
+        antes=0, despues=1500, titulo="2) PlayerLayer.getPlayerCar")

@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+verificar_sublogos_tras_renombre.txt - verifica que los 17 autos
+con sub-logo sigan bien DESPUES de correr renombrar_originales.txt
+(7 dic 2026).
+
+Que comprueba (sobre el cars.bin YA reescrito por el renombre):
+  (a) los 17 internos del mapa existen en el cars.bin nuevo,
+  (b) las 14 imagenes de sub-logo estan en
+      dec_totalfix/assets/graphics/logos/ y pesan > 0,
+  (c) los 3 Mercedes tienen logo "Mercedes Benz" y su visible nuevo,
+  (d) la imagen de fallback "Mercedes Benz.png" existe,
+  (e) el mapa horneado assets/sublogos.txt sigue con sus 17 lineas
+      intactas (el renombre no lo toca),
+  (f) los 17 visibles nuevos coinciden con la tabla de cambios.
+
+NO toca nada: solo lee y reporta. Si algo no cuadra, sale con
+error y dice como restaurar (el respaldo del renombre es
+dec_totalfix/assets/cars.bin.antes_renombrar). No restaura solo:
+un fallo de imagen se arregla copiando la imagen, no volviendo
+atras el cars.bin.
+
+Uso (desde la raiz del proyecto, DESPUES del renombre):
+  python3 trabajo/verificar_sublogos_tras_renombre.txt
+Orden completo:
+  python3 trabajo/renombrar_originales.txt
+  python3 trabajo/verificar_sublogos_tras_renombre.txt
+  python3 trabajo/listar_carsbin_visible.txt dec_totalfix/assets/cars.bin
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os
+import struct
+import sys
+
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+BACKUP = "dec_totalfix/assets/cars.bin.antes_renombrar"
+MAP_PATH = "dec_totalfix/assets/sublogos.txt"
+LOGOS_DIR = "dec_totalfix/assets/graphics/logos"
+
+# Mapa horneado vigente (instalar_sublogo.txt, 17 autos, 14 imagenes).
+# (interno, sub-logo)
+MAPA = [
+    ("Dodge RAM SRT", "RAM"),
+    ("Cashplay", "RAM"),
+    ("Corvette_ZR1", "Corvette"),
+    ("Ford_Mustang_429", "Mustang"),
+    ("Shelby_GT500", "Shelby"),
+    ("Mustang_Cobra", "SVT"),
+    ("Ford F150 SVT Raptor", "SVT"),
+    ("Viper_SRT_10", "Viper"),
+    ("Dodge_SRT", "SRT"),
+    ("Nissan_370Z_Nismo", "Nismo"),
+    ("MB_CLS_63", "AMG"),
+    ("Dodge_Charger", "SRT"),
+    ("Bowler Nemesis", "Bowler"),
+    ("Brabus_700_Biturbo", "Brabus"),
+    ("Mercedes_Benz_SLR_McLaren_Hamann", "Hamann"),
+    ("Ferrari_599_Novitec_Rosso", "NovitecRosso"),
+    ("9ff_GT9", "9FF"),
+]
+
+# Imagenes de sub-logo que deben estar horneadas (14).
+IMAGENES = ["RAM", "Corvette", "Mustang", "Shelby", "SVT", "Viper",
+            "SRT", "Nismo", "AMG", "Bowler", "Brabus", "Hamann",
+            "NovitecRosso", "9FF"]
+
+# Visible y logo ESPERADOS tras el renombre, por interno.
+# (interno, visible_nuevo, logo_nuevo)
+ESPERADO = {
+    "Dodge RAM SRT": ("SRT-10", "Dodge"),
+    "Cashplay": ("SRT-10 Cashplay", "Dodge"),
+    "Corvette_ZR1": ("Corvette C6 ZR1", "Chevrolet"),
+    "Ford_Mustang_429": ("Mustang BOSS 429", "Ford"),
+    "Shelby_GT500": ("Shelby GT500", "Ford"),
+    "Mustang_Cobra": ("Mustang SVT Cobra", "Ford"),
+    "Ford F150 SVT Raptor": ("F150 SVT Raptor", "Ford"),
+    "Viper_SRT_10": ("Viper SRT-10", "Dodge"),
+    "Dodge_SRT": ("Dodge Neon SRT-4", "Dodge"),
+    "Nissan_370Z_Nismo": ("370Z Nismo Z-Tune", "Nissan"),
+    "MB_CLS_63": ("CLS63 AMG", "Mercedes Benz"),
+    "Dodge_Charger": ("Charger SRT8", "Dodge"),
+    "Bowler Nemesis": ("Nemesis", "LR"),
+    "Brabus_700_Biturbo": ("Brabus SLS 700", "Mercedes Benz"),
+    "Mercedes_Benz_SLR_McLaren_Hamann": ("Mercedes-Benz SLR Hamann",
+                                         "Mercedes Benz"),
+    "Ferrari_599_Novitec_Rosso": ("Ferrari Novitec Rosso 599 GTB",
+                                  "Ferrari"),
+    "9ff_GT9": ("9ff GT9-R", "Porsche"),
+}
+
+# Los 3 que cambian de casilla (logo MB -> Mercedes Benz).
+MERCEDES = ["MB_CLS_63", "Brabus_700_Biturbo",
+            "Mercedes_Benz_SLR_McLaren_Hamann"]
+
+ERRORES = []
+
+
+def error(msg):
+    ERRORES.append(msg)
+    print("  FALLO: " + msg)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    interno, o = read_utf(d, o)
+    visible, o = read_utf(d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return interno, visible, logo, o
+
+
+def leer_mapa(path):
+    """Devuelve dict interno -> sub-logo del mapa horneado."""
+    out = {}
+    with open(path, 'r', encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            eq = line.find('=')
+            if eq <= 0:
+                continue
+            out[line[:eq].strip()] = line[eq + 1:].strip()
+    return out
+
+
+def main():
+    print("== Verificacion sub-logos tras renombre ==")
+    # (a) + (c) + (f): parsear el cars.bin nuevo.
+    if not os.path.isfile(CARS_BIN):
+        print("ERROR: no esta %s" % CARS_BIN)
+        sys.exit(1)
+    d = open(CARS_BIN, 'rb').read()
+    count = struct.unpack_from('<I', d, 8)[0]
+    if count != 110:
+        error("conteo %d, se esperaban 110" % count)
+    por_nombre = {}
+    o = 12
+    for k in range(count):
+        interno, visible, logo, o = parse_record(d, o)
+        por_nombre[interno] = (k, visible, logo)
+    if o != len(d):
+        error("el parseo termino en %d de %d bytes" % (o, len(d)))
+    print("  cars.bin: %d registros parseados" % count)
+    e0 = len(ERRORES)
+    for interno, sub in MAPA:
+        if interno not in por_nombre:
+            error("el interno %r del mapa NO existe en el cars.bin nuevo"
+                  % interno)
+            continue
+        idx, visible, logo = por_nombre[interno]
+        vis_esp, logo_esp = ESPERADO[interno]
+        if visible != vis_esp:
+            error("idx %d (%s): visible %r, se esperaba %r"
+                  % (idx, interno, visible, vis_esp))
+        if logo != logo_esp:
+            error("idx %d (%s): logo %r, se esperaba %r"
+                  % (idx, interno, logo, logo_esp))
+        if interno in MERCEDES and logo != "Mercedes Benz":
+            error("idx %d (%s): es Mercedes y su logo es %r, no "
+                  "'Mercedes Benz'" % (idx, interno, logo))
+    if len(ERRORES) == e0:
+        print("  OK [(a) 17 internos del mapa existen; "
+              "(c)+(f) visibles y logos como se esperaban]")
+    # (b) las 14 imagenes de sub-logo.
+    e0 = len(ERRORES)
+    for sub in IMAGENES:
+        p = os.path.join(LOGOS_DIR, sub + ".png")
+        if not os.path.isfile(p):
+            error("falta la imagen de sub-logo %s" % p)
+        elif os.path.getsize(p) == 0:
+            error("la imagen de sub-logo %s pesa 0 bytes" % p)
+    if len(ERRORES) == e0:
+        print("  OK [(b) 14 imagenes de sub-logo presentes y con peso]")
+    # (d) fallback de los 3 Mercedes.
+    e0 = len(ERRORES)
+    for nombre in ["Mercedes Benz.png", "MB.png"]:
+        p = os.path.join(LOGOS_DIR, nombre)
+        if not os.path.isfile(p):
+            error("falta la imagen de marca %s (fallback)" % p)
+        elif os.path.getsize(p) == 0:
+            error("la imagen de marca %s pesa 0 bytes" % p)
+    if len(ERRORES) == e0:
+        print("  OK [(d) fallback 'Mercedes Benz.png' (y MB.png) presentes]")
+    # (e) el mapa horneado intacto.
+    e0 = len(ERRORES)
+    if not os.path.isfile(MAP_PATH):
+        error("falta el mapa horneado %s" % MAP_PATH)
+    else:
+        mapa = leer_mapa(MAP_PATH)
+        for interno, sub in MAPA:
+            if mapa.get(interno) != sub:
+                error("el mapa horneado no trae %s=%s (trae %r)"
+                      % (interno, sub, mapa.get(interno)))
+        extra = set(mapa) - set(i for i, _ in MAPA)
+        if extra:
+            error("el mapa horneado trae autos de mas: %s"
+                  % sorted(extra))
+    if len(ERRORES) == e0:
+        print("  OK [(e) mapa horneado con sus 17 lineas intactas]")
+    # Veredicto.
+    if ERRORES:
+        print("NO PASO: %d fallo(s)." % len(ERRORES))
+        print("  El verificador NO toco nada. Para volver atras:")
+        print("    cp %s %s" % (BACKUP, CARS_BIN))
+        print("  (solo si el fallo es del cars.bin; un fallo de")
+        print("  imagen se arregla copiando la imagen, no restaurando.)")
+        sys.exit(1)
+    print("LISTO. Los 17 conservan su sub-logo tras el renombre.")
+    print("  Los 3 Mercedes (MB_CLS_63, Brabus_700_Biturbo,")
+    print("  Mercedes_Benz_SLR_McLaren_Hamann) estan en la casilla")
+    print("  'Mercedes Benz' y siguen mostrando AMG, Brabus y Hamann.")
+    print("  Siguiente: python3 trabajo/listar_carsbin_visible.txt %s"
+          % CARS_BIN)
+
+
+if __name__ == "__main__":
+    main()

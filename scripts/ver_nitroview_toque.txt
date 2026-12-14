@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER NITROVIEW TOQUE — diagnóstico (2 dic).
+Muestra solo el bloque ACTION_UP (:cond_4) del onTouchEvent del NitroView,
+para parchear el toque (que la BASE de la flama caiga donde se toca).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_nitroview_toque.txt
+"""
+import re
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+m = re.search(r"\.method[^\n]*\bonTouchEvent\(Landroid/view/MotionEvent;\)Z(.*?)\.end method", txt, re.S)
+if not m:
+    print("ERROR: no se halló onTouchEvent")
+    raise SystemExit(1)
+cuerpo = m.group(1)
+# imprimir desde :cond_4 hasta el final del método
+i = cuerpo.find(":cond_4")
+if i < 0:
+    print("ERROR: no se halló :cond_4")
+    print(cuerpo[-2000:])
+else:
+    print(cuerpo[i:])

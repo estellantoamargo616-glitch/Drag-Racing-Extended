@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH RaceView.init marchas (4 dic).
+PROBLEMA: el tuner guarda las marchas y la relacion final en
+dealer_gears.txt, y para autos SIN hornear ademas las escribe dentro
+de cars_extra.bin (saveToRecord), asi que cualquier Car fresco del
+cache ya las trae. Pero para autos HORNEADOS (VUHL 05RR, etc.) el
+saveToRecord no encuentra el registro y la carrera arma un heroe
+fresco con las marchas BASE: los ajustes del tuner no se reflejan.
+Las mejoras SI se reflejan porque el parche del 2 dic
+(patch_raceview_mejoras.txt) aplica applyUpgradesToCar al heroe en
+RaceView.init :cond_1a / :goto_9, pero ese parche nunca aplico las
+marchas (se suponia que venian del setting).
+FIX: en ese mismo punto, justo despues de applyUpgradesToCar, llamar
+a DealerGears.applyToCar(heroe, nombre), que aplica final + marchas
++ nitro guardados al heroe. Para autos originales no hay linea en
+dealer_gears.txt y no hace nada. Mismo patron y mismos registros
+(v1 = heroe, v2 = nombre) que el parche de mejoras.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_raceview_marchas.txt
+Despues: construir e instalar como siempre.
+"""
+import os, sys
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/race/RaceView.smali"
+BAK = P + ".antes_raceview_marchas"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+if "applyToCar" in txt:
+    print("YA ESTABA APLICADO en RaceView.smali, no se toca nada")
+    sys.exit(0)
+
+if not os.path.exists(BAK):
+    with open(BAK, "w", encoding="utf-8", errors="replace") as f:
+        f.write(txt)
+    print("  OK backup", BAK)
+
+# Ancla: el bloque del parche de mejoras (2 dic), que SI esta en la build
+# actual porque las mejoras se reflejan en carrera.
+ancla = """    invoke-static {v1, v2}, Lcom/mod/DealerGears;->applyUpgradesToCar(Ljava/lang/Object;Ljava/lang/String;)V
+
+    invoke-direct/range {p0 .. p0}, Lcom/creativemobile/engine/view/race/RaceView;->getOpponentCar()Lcom/creativemobile/engine/game/Car;"""
+if ancla not in txt:
+    print("ERROR: no se halló el bloque de mejoras en RaceView.init")
+    print("El parche de mejoras del 2 dic no está o cambió de forma.")
+    sys.exit(1)
+
+nuevo = """    invoke-static {v1, v2}, Lcom/mod/DealerGears;->applyUpgradesToCar(Ljava/lang/Object;Ljava/lang/String;)V
+
+    # MARCHAS GENERADOS: aplicar final + marchas + nitro guardados al héroe
+    invoke-static {v1, v2}, Lcom/mod/DealerGears;->applyToCar(Ljava/lang/Object;Ljava/lang/String;)V
+
+    invoke-direct/range {p0 .. p0}, Lcom/creativemobile/engine/view/race/RaceView;->getOpponentCar()Lcom/creativemobile/engine/game/Car;"""
+txt = txt.replace(ancla, nuevo, 1)
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("OK: RaceView.init ahora aplica marchas + final + nitro al héroe")
+print("Construye e instala")

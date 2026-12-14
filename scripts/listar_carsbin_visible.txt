@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# listar_carsbin_visible.txt - lista indice + nombre interno + nombre
+# VISIBLE (desc) de cada registro de un cars.bin (7 dic 2026).
+# Uso: python3 trabajo/listar_carsbin_visible.txt dec_totalfix/assets/cars.bin
+# cars.bin: count en offset 8, records en 12.
+import struct, sys
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o+n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+def record(d, o):
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]; o += 4 + 4*n
+    m = struct.unpack_from('<i', d, o)[0]; o += 4 + 8*m
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return name, desc, logo, o
+
+path = sys.argv[1]
+d = open(path, 'rb').read()
+count = struct.unpack_from('<I', d, 8)[0]
+print(f"{path}: {count} registros, {len(d)} bytes")
+print(f"{'idx':>3}  {'interno':<40} {'visible':<40} {'logo'}")
+o = 12
+for k in range(count):
+    name, desc, logo, o2 = record(d, o)
+    print(f"{k:3d}  {name:<40} {desc:<40} {logo}")
+    o = o2
+print(f"fin en {o} de {len(d)}")

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PROBAR/MEJORAS -> hilo UI (2 dic).
+El click() de CarLotView$6 corre en el hilo del Engine, NO en el hilo UI
+de Android. Un android.app.Dialog (y un Toast) desde ahí se cuelga o
+revienta. Por eso el tuner se abría en el hilo equivocado.
+Este parche:
+  1) Quita el diagnóstico Toast (también corría en el hilo del Engine).
+  2) Postea la apertura del tuner al hilo principal con un Handler
+     (Looper.getMainLooper()) + GenTuner$Show (Runnable).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_probar_uithread.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Requiere: GenTuner$Show.smali en trabajo/ (lo copia patch_tuner_gen.txt).
+Respaldo: CarLotView$6.smali.antes_uithread
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView$6.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "GenTuner$Show" in s:
+    print("Ya aplicado (GenTuner$Show presente). Nada que hacer.")
+    sys.exit(0)
+
+# 1) Quitar el diagnóstico: restaurar desde .antes_diag si existe
+diag = P + ".antes_diag"
+if os.path.exists(diag) and "GEN:SI" in s:
+    shutil.copy2(diag, P)
+    s = read(P)
+    print("  (diagnóstico revertido desde .antes_diag)")
+
+shutil.copy2(P, P + ".antes_uithread")
+
+# 2) Reemplazar la llamada directa a GenTuner.show() por el post al hilo UI
+VIEJO = """    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    invoke-static {v3, v0, v1}, Lcom/mod/GenTuner;->show(Landroid/content/Context;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V
+    :try_tuner_end"""
+NUEVO = """    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+
+    move-result-object v4
+
+    new-instance v5, Landroid/os/Handler;
+
+    invoke-direct {v5, v4}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+
+    new-instance v6, Lcom/mod/GenTuner$Show;
+
+    invoke-direct {v6, v3, v0, v1}, Lcom/mod/GenTuner$Show;-><init>(Landroid/content/Context;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V
+
+    invoke-virtual {v5, v6}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+
+    move-result v4
+    :try_tuner_end"""
+if VIEJO not in s:
+    print("ERROR: no encontré la llamada a GenTuner.show() (ancla). Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(VIEJO, NUEVO, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [CarLotView$6 -> tuner en hilo UI via GenTuner$Show]")
+print("LISTO. Marca: cond_probar_uithread")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

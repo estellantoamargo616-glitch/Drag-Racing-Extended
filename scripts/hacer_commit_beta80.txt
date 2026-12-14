@@ -1,0 +1,141 @@
+#!/bin/bash
+# Commit beta 8.0 (6 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-8.0/:
+#  - el APK construido (Drag Racing Extended beta 8.0.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Reemplaza a la beta 7.3 fix.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta80.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-8.0"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 8.0 =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 8.0.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 8.0.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 8.0 (6 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos originales.
+Reemplaza a la beta 7.3 fix. Base: beta 7.3 fix + el editor post-creacion
+(Fases 1-6) y la simplificacion de la creacion. El tamano quedo resuelto
+de una vez por todas (Melissa 6 dic 16:59).
+
+1) EDITOR POST-CREACION (6 dic, Fases 1-6, INSTALADO Y VERIFICADO).
+   - Boton EDITAR AUTO junto a CREAR AUTO en la lista de marcas;
+     abre la lista de creados (cars_extra.bin).
+   - Vista previa con el fondo del garage (graphics/garage/
+     garage.jpg, vista lateral) y el Impreza P1 como referencia.
+   - Pellizcar (escala, clamp 0.2-3.0) y arrastrar (1 dedo
+     dentro del bbox); lectura viva de escala, dx/dy, distancia
+     de ruedas y bbox.
+   - Referencia FANTASMA (alpha 128, siempre atras) con guias
+     de largo para medir lienzo vs lienzo, traslapando.
+   - GUARDAR: transforma el _Detail.png y parchea el fx en el
+     registro EN SITIO (misma longitud, atomico via .tmp;
+     wheelD x s; X1/Y1/X2/Y2, d1/d2/d3 con centros de disco
+     -21.5; nitro se mueve con el cuerpo). Si el bbox cabe pero
+     esta desplazado, se RECENTRA solo; si es mas grande que el
+     lienzo, NO se guarda y el toast dice la escala maxima.
+     El lienzo NUNCA se expande. Respaldos la primera vez
+     (cars_extra.bin.antes_editor + _Detail.png.antes_editor)
+     y CarModelData.reload() por reflexion.
+   - RESTAURAR vuelve la vista al inicio sin tocar disco;
+     VOLVER descarta. Un segundo GUARDAR sin editar dice
+     "Sin cambios".
+
+2) TAMANO RESUELTO (6 dic, la calibracion del editor).
+   - ESCALA COMUN: la referencia se dibuja con la MISMA escala
+     (px por px de lienzo) que el creado, no al mismo ancho.
+     Antes cada lienzo se dibujaba a 0.28 x fondoW, asi que el
+     Impreza (lienzo 305) se veia 400/305 = 1.31 veces mas
+     grande de lo que debe respecto al Tsuru (lienzo 400); al
+     igualarlo, el Tsuru salia 31% mas grande (gigantesco).
+     Ahora la referencia queda a 0.28 x (305/400) = 0.2135 del
+     fondo (ratio ref/creado 0.7625) y al igualar bbox con bbox
+     y GUARDAR queda del mismo tamano en el juego.
+   - AVAIL 0.28 -> 0.50 (mismo factor para los dos autos; la
+     calibracion es RELATIVA, asi que no se rompe). Los autos
+     se ven casi el doble de grandes en el editor.
+   - LISTA DESLIZABLE con los 110 originales (cars.bin) a la
+     derecha; al tocar uno pasa a ser la referencia (su propio
+     lienzo/bbox, dibujado con la escala comun). Impreza P1
+     sigue de referencia inicial.
+   - LINEA_Y 368/480 (0.7667): el fondo del bbox cae en la
+     linea amarilla del garage.
+
+3) MODO NITRO EN EL EDITOR (6 dic).
+   - Boton NITRO: arrastrar con 1 dedo mueve la FLAMA (no el
+     auto). Flama REAL de graphics/nitro.png (67x22, la misma
+     del generador), con su cruz en la base y la N.
+   - Arrastre DESDE LA IZQUIERDA: la base de la flama sigue a
+     (dedoX + 220, dedoY) en px de pantalla, asi el dedo no la
+     tapa. Lo guardado sigue siendo la posicion de la flama
+     (enteros, clamp -400..400 / -100..300, ancla -0.65/-5.5).
+
+4) FASE 6: RUEDAS (6 dic).
+   - Boton RUEDA F: arrastrar vertical mueve SOLO la rueda
+     delantera (editFy en coords del lienzo, clamp +-100 px);
+     GUARDAR deja Y2 != Y1.
+   - Boton RUEDAS: tocar una rueda y arrastrar vertical cambia
+     SOLO su tamano (factor 1-dy/300, clamp 0.5-2.0); GUARDAR
+     multiplica wheel1Scale/wheel2Scale. Los discos de 43 px
+     NO se re-cortan (el tamano se muestra con un circulo
+     amarillo punteado).
+   - Modos NITRO / RUEDA F / RUEDAS excluyentes entre si.
+
+5) SIMPLIFICACION DE LA CREACION (6 dic 11:42, VERIFICADO).
+   - El comparador ya no muestra lienzo, plantilla, traccion,
+     curva ni escala manuales: solo la Referencia y la vista
+     previa. La creacion es automatica (plantilla/curva por
+     defecto, sin creados como plantilla).
+   - El selector de Traccion se paso al formulario general
+     (peso, marchas, etc.).
+
+6) LO QUE YA TRAIA LA BETA 7.3 FIX (6 dic 04:39).
+   - APK LIMPIO: solo los 110 originales (indices 0-109).
+     DealerGears BASE_COUNT=110, ORIGINAL_COUNT=110,
+     BAKED_GENERATED vacio. Respaldo para volver a los 130 en
+     trabajo/respaldo_limpio/.
+   - Fix precio 0 con plantilla manual (pickTemplate: lee el
+     precio de la plantilla manual antes del return).
+   - Fix lienzo sin desfase (sizePos + reseteo a Automatico).
+   - PANTALLA GRIS CON GENERADOS resuelta (DealerGears.getCarType
+     con if (f.exists())).
+   - Logos Pronello (140x26) y Puma (68x100) dentro del APK.
+   - Jesko 9 marchas, generador 1-10 marchas, Regera 1 marcha,
+     guarda nitro, niveles v1+v2, CurvePicker, auto-plantilla
+     sin creados, NitroView por bbox, parseo ".0".
+
+PENDIENTES (no en este commit):
+   - Parche CarBuilder al crear para que el registro use
+     frontWheelY (hoy los creados salen con Y1=Y2=67.90).
+     Diseno + instalador de diagnostico en
+     diseno_fase6_carbuilder_horneados.txt /
+     instalar_carbuilder_frontwheely.txt (no modifican nada).
+   - Horneados editables: el PNG si se puede sobrescribir en
+     /sdcard/addcars/, pero el fx vive en cars.bin y la entrada
+     duplicada en cars_extra.bin es riesgosa (probablemente
+     duplica el auto). Diseno en el mismo documento.
+   - Curva auto-seleccionada por el lienzo (al cambiar el
+     lienzo, la curva de ese lienzo se selecciona sola).
+   - Re-crear los autos frescos en la limpia (Jetta VR6 Mk4,
+     Golf Clubsport S, VUHL 05, XTR, Pronello, Puma, Jesko,
+     Regera, Koenigsegg, Monte Carlo, Golf GTI 24/Mk1,
+     Mastretta MXT) con precio y nivel bien.
+   - Colgado de la carga de carrera con creados (diagnostico
+     diagnosticar_carga_carrera.txt, sin correr).
+   - Verificaciones de la Fase 4 sin probar: recentrado
+     automatico y rechazo x1.50 en juego.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 8.0 LISTO en $RESPALDO"
+ls -la "$RESPALDO"

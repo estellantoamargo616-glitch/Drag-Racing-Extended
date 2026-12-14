@@ -1,0 +1,1008 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GARAGE POR DEFECTO: los 110 autos ORIGINALES en el garage (6 dic 2026).
+
+Los 4x4 y los autos que originalmente eran de CM (como el Aston
+One-77) y los Jaguar nunca estuvieron comprados por defecto; el
+mod original de mucho dinero los desbloqueaba, pero ESA FUNCION
+SE ELIMINO y NO se toca (ni la compra ni el desbloqueo). En su
+lugar, cada vez que se abre el menu principal, si falta un
+original en la lista de poseidos, se anade: asi quedan en el
+garage "por defecto" aunque se desinstale y se reinstale la app.
+
+DECISION DE MELISSA (6 dic 17:50): ir DIRECTO A LOS 110, sin
+prueba de subconjunto. Su razon: la mayoria ya vive en el garage
+desde el origen del mod; los que faltan son solo los 4x4, los que
+originalmente eran de CM y los Jaguar. Como seedOriginals() es
+idempotente (solo agrega los que faltan, tras verificar que ningun
+setting tenga ese tipo), los agregados reales son pocos y el
+riesgo del limite de comprados (R2) queda bajo.
+
+COMO FUNCIONA (diseno en trabajo/diseno_garage_por_defecto.txt):
+- Clase Java nueva com.mod.GarageSeed (patron DealerGears, solo
+  reflexion): seedOriginals() recorre type 0..109 y, si ningun
+  PlayerCarSetting en PlayerDataVariables.getPlayerCars() tiene
+  getCarType() == type, crea PlayerCarSetting(CarModelData.getCar
+  (null, type), findFreeIdx) y lo anade con owned.add(idx,
+  setting). Es la MISMA construccion que buyNewCar, pero SIN
+  cobrar, SIN Flurry, SIN logros y SIN llamar a buyNewCar (la
+  compra NO se toca). Todo con try/catch: si algo falla, el
+  arranque sigue igual.
+- Gancho: al final de ModeSelectionView.initPins() (menu
+  principal, primera pantalla tras arrancar; el dato del jugador
+  ya esta cargado ahi, lo prueba initCashBar en la misma clase):
+  invoke-static {}, Lcom/mod/GarageSeed;->seedOriginals()V
+- Solo type < 110. Creados/horneados (>= 110) NO se tocan.
+- La lista se sincroniza (R4) durante el escaneo + siembra.
+
+El instalador genera trabajo/GarageSeed.java el mismo (fuente
+incrustada abajo); Melissa solo corre UN comando. Compila SOLO
+GarageSeed.java (NUNCA *.java) y baksmalea a smali_classes5
+(el dex del mod, como todas las clases Java nuevas).
+
+Idempotente: si el gancho YA esta en el .smali INSTALADO y la
+clase YA esta instalada, lo dice y no hace nada. Si el gancho
+esta pero falta la clase (o viceversa), completa solo lo que
+falta (leccion del bug de instalar_careditor_nitro_flama.txt:
+la idempotencia mira el .smali INSTALADO, no solo el Java).
+Si las anclas no cuadran, aborta limpio sin cambiar nada.
+Respaldos .antes_garageseed (no se sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_garageseed.txt            (version LIMPIA)
+  python3 trabajo/instalar_garageseed.txt --diag     (version DIAGNOSTICO)
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+
+DIAGNOSTICO (--diag): la MISMA siembra, pero deja rastro para
+cazar por que no metio los autos al garage: Logcat con tag
+"GarageSeed" (inicio / fin con antes-despues-agregados /
+ERROR paso=<fase> con la excepcion completa) y un Toast corto
+al arrancar ("GarageSeed: X en lista, Y agregados" o
+"GarageSeed: error en <fase>: ..."). Tras abrir el juego,
+pegar el texto del Toast y la salida de:
+  adb logcat -d -s GarageSeed
+Si no sale NADA en el logcat, el gancho no corrio (o la clase
+no cargo). Para volver a la limpia, correr sin --diag.
+Verificar en juego:
+  - Abrir el garage: deben estar los 110 originales (el primero
+    que se ve y el ultimo, Taiga idx 109, deben estar; contar con
+    getCarCount o recorriendolo). Sin duplicados.
+  - Concesionario: el One-77 debe decir MI GARAGE (no COMPRAR)
+    y no pedir desbloqueo ni cobrar.
+  - Un 4x4 (p. ej. Peterbilt idx 99) debe estar en el garage y
+    correrse.
+  - Comprar/crear un auto nuevo tras la siembra sigue
+    funcionando (no se rompe el slot ni se duplica).
+  - Cerrar y reabrir la app: los 110 siguen ahi, sin duplicados.
+  - NOTA (R1): si se vende un original, al siguiente arranque
+    vuelve a aparecer (es el comportamiento "por defecto").
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+
+# --diag instala la version DIAGNOSTICO (misma siembra + Logcat
+# tag "GarageSeed" + Toast con el conteo). Sin flag, la LIMPIA.
+DIAG = "--diag" in sys.argv
+
+MARK = "garageseed"
+BAK = ".antes_garageseed"
+JAVA_SEED = "trabajo/GarageSeed.java"
+CLASES5_MOD = "dec_totalfix/smali_classes5/com/mod"
+GARAGESEED_SMALI = os.path.join(CLASES5_MOD, "GarageSeed.smali")
+
+HOOK = "    invoke-static {}, Lcom/mod/GarageSeed;->seedOriginals()V"
+HOOK_COMMENT = ("    # --- garageseed: siembra los 110 "
+                "originales en el garage ---")
+# Linea exacta del final de initPins (copia VM, 2 dic; el vivo
+# puede variar en blancos, por eso el parche ancla en esta linea
+# y verifica lo que sigue, en vez de exigir el bloque entero).
+SELECT_LAST_PIN = ("    invoke-direct {p0}, Lcom/creativemobile/engine/"
+                   "view/modeselection/ModeSelectionView;"
+                   "->selectLastPin()V")
+
+GARAGESEED_JAVA = r"""package com.mod;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * GarageSeed - siembra los 110 autos ORIGINALES en el garage por
+ * defecto (6 dic 2026).
+ *
+ * Los 4x4 y los autos que originalmente eran de CM (como el Aston
+ * One-77) y los Jaguar nunca estuvieron comprados por defecto; el
+ * mod original de mucho dinero los desbloqueaba, pero ESA FUNCION
+ * SE ELIMINO y NO se toca (ni la compra ni el desbloqueo). En su
+ * lugar, cada vez que se abre el menu principal, si falta un
+ * original en la lista de poseidos, se anade: asi quedan en el
+ * garage "por defecto" aunque se desinstale y se reinstale la app
+ * (al reinstalar, el menu vuelve a sembrar los que falten).
+ *
+ * Mecanismo (verificado en PlayerLayer.smali): los poseidos viven
+ * en UNA lista, PlayerDataVariables.getPlayerCars() ->
+ * ArrayList<PlayerCarSetting>. El garage enumera LA LISTA
+ * (getCarCount() = getPlayerCars().size()), asi que hay que anadir
+ * un PlayerCarSetting por cada original que falte; enganchar solo
+ * hasPlayerCar no bastaria. El unico sitio que anade es
+ * buyNewCar(Car;IIII): CarModelData.getCar(null, type) -> new
+ * PlayerCarSetting(car, findFreeIdx(0)) -> playerCars.add(idx,
+ * setting). Aqui se replica SOLO esa parte (sin cobrar, sin
+ * Flurry, sin logros, SIN llamar a buyNewCar).
+ *
+ * Gancho: ModeSelectionView.initPins() (menu principal, primera
+ * pantalla tras arrancar; el dato del jugador ya esta cargado ahi,
+ * lo prueba initCashBar en la misma clase, que lee el dinero).
+ *
+ * Idempotente: solo anade los que faltan (ningun setting con ese
+ * tipo); los que ya estan no se tocan (ni sus mejoras/tuneos).
+ * Solo type < 110 (BASE_COUNT); creados/horneados (>= 110) NO se
+ * tocan. Todo con try/catch: si algo falla, el arranque sigue
+ * igual (lo reintenta en el siguiente arranque).
+ *
+ * Java 8, sin lambdas, sin clases internas. Solo reflexion
+ * (patron DealerGears): javac compila solo contra android.jar,
+ * sin las clases del juego.
+ */
+public class GarageSeed {
+    /** Autos originales en cars.bin (TotalFix limpio = 110).
+     *  Los generados (horneados o no) tienen tipo >= 110. */
+    public static final int BASE_COUNT = 110;
+
+    /** Siembra los originales que falten en el garage. Nunca
+     *  tira excepcion: un fallo aqui no debe romper el arranque. */
+    public static void seedOriginals() {
+        try {
+            seedInner();
+        } catch (Throwable t) {
+            // No romper el arranque por ningun motivo; el menu
+            // vuelve a intentarlo en el siguiente arranque.
+        }
+    }
+
+    private static void seedInner() throws Exception {
+        // App.get(PlayerDataHolder.class).getVar().getPlayerCars()
+        Class<?> appCls = Class.forName("cm.common.gdx.app.App");
+        Method appGet = appCls.getMethod("get", Class.class);
+        Class<?> holderCls = Class.forName(
+                "com.creativemobile.DragRacing.api.PlayerDataHolder");
+        Object holder = appGet.invoke(null, holderCls);
+        if (holder == null) return;
+        Object vars = getMethod(holderCls, "getVar").invoke(holder);
+        if (vars == null) return;
+        Object carsObj = getMethod(vars.getClass(), "getPlayerCars")
+                .invoke(vars);
+        if (!(carsObj instanceof ArrayList)) return;
+        ArrayList owned = (ArrayList) carsObj;
+
+        // CarModelData.getCar(EngineInterface, int) (como
+        // buyNewCar: con EngineInterface null, que es lo que el
+        // propio juego pasa al comprar).
+        Class<?> cmdCls = Class.forName(
+                "com.creativemobile.DragRacing.api.CarModelData");
+        Object cmd = appGet.invoke(null, cmdCls);
+        if (cmd == null) return;
+        Class<?> engineIfCls = Class.forName("cm.graphics.EngineInterface");
+        Method getCar = getMethod(cmdCls, "getCar",
+                new Class[]{engineIfCls, int.class});
+
+        // new PlayerCarSetting(Car, idx) (como buyNewCar).
+        Class<?> carCls = Class.forName(
+                "com.creativemobile.engine.game.Car");
+        Class<?> settingCls = Class.forName(
+                "com.creativemobile.engine.game.PlayerCarSetting");
+        Constructor<?> settingCtor = getCtor(settingCls,
+                new Class[]{carCls, int.class});
+        Method getCarType = getMethod(settingCls, "getCarType");
+        Method getIdx = getMethod(settingCls, "getIdx");
+
+        // Todo el escaneo + siembra bajo el mismo candado de la
+        // lista (R4): initPins es un momento tranquilo, pero otro
+        // hilo podria estar recorriendola. En la practica la
+        // mayoria ya esta (solo faltan los 4x4, los de CM y los
+        // Jaguar), asi que getCar se llama pocas veces.
+        synchronized (owned) {
+            Set<Integer> haveTypes = new HashSet<Integer>();
+            Set<Integer> usedIdx = new HashSet<Integer>();
+            int n = owned.size();
+            for (int i = 0; i < n; i++) {
+                Object s = owned.get(i);
+                if (s == null) continue;
+                try {
+                    haveTypes.add((Integer) getCarType.invoke(s));
+                } catch (Throwable t) {
+                    // setting sin tipo: no se cuenta
+                }
+                try {
+                    usedIdx.add((Integer) getIdx.invoke(s));
+                } catch (Throwable t) {
+                    // setting sin idx: no se cuenta
+                }
+            }
+            for (int type = 0; type < BASE_COUNT; type++) {
+                if (haveTypes.contains(Integer.valueOf(type))) continue;
+                Object car;
+                try {
+                    car = getCar.invoke(cmd, null, Integer.valueOf(type));
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (car == null) continue;
+                // Menor slot libre (misma logica que
+                // PlayerLayer.findFreeIdx, que es privado).
+                int idx = 0;
+                while (usedIdx.contains(Integer.valueOf(idx))) idx++;
+                Object setting;
+                try {
+                    setting = settingCtor.newInstance(
+                            car, Integer.valueOf(idx));
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (setting == null) continue;
+                // idx <= size() siempre: si todos los slots
+                // 0..size-1 estan usados, idx == size y
+                // add(size, x) es anexar; si hay hueco, idx es
+                // ese hueco (< size). Nunca tira.
+                owned.add(idx, setting);
+                usedIdx.add(Integer.valueOf(idx));
+                haveTypes.add(Integer.valueOf(type));
+            }
+        }
+    }
+
+    // --- Reflexion con fallback (patron DealerGears) ---
+    private static Method getMethod(Class<?> c, String name,
+            Class<?>... params) throws Exception {
+        try {
+            return c.getMethod(name, params);
+        } catch (NoSuchMethodException e) {
+            Method m = c.getDeclaredMethod(name, params);
+            m.setAccessible(true);
+            return m;
+        }
+    }
+
+    private static Constructor<?> getCtor(Class<?> c,
+            Class<?>... params) throws Exception {
+        try {
+            return c.getConstructor(params);
+        } catch (NoSuchMethodException e) {
+            Constructor<?> k = c.getDeclaredConstructor(params);
+            k.setAccessible(true);
+            return k;
+        }
+    }
+}
+"""
+
+
+GARAGESEED_JAVA_DIAG = r"""package com.mod;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.widget.Toast;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * GarageSeed - DIAGNOSTICO (6 dic 2026).
+ *
+ * Es la MISMA siembra que la version limpia (mismo metodo,
+ * mismo gancho, mismo comportamiento: solo anade los originales
+ * que falten, sin cobrar, sin Flurry, sin logros, SIN llamar a
+ * buyNewCar), pero deja RASTRO para cazar por que la siembra no
+ * metio los autos al garage (6 dic 18:04: los botones dicen MI
+ * GARAGE por el parche viejo de updateTestButton, no por el
+ * seed, y los 4x4 / CM / Jaguar siguen sin estar en el garage).
+ *
+ * Rastro:
+ *  - Logcat, tag "GarageSeed" (sin contexto, funciona siempre):
+ *    "inicio" al entrar (prueba de que el gancho corrio), "fin"
+ *    con antes/despues/agregados/faltaban/getCarNull/getCarErr/
+ *    ctorErr/scanErr, y "ERROR paso=<fase>" con la excepcion
+ *    completa (clase + mensaje + stack) si algo falla.
+ *  - Toast corto al arrancar: "GarageSeed: X en lista, Y
+ *    agregados", o "GarageSeed: error en <fase>: <mensaje>".
+ *    El toast se postea al hilo UI con Handler(Looper.
+ *    getMainLooper()) (patron CarEditor/GenTuner); el contexto
+ *    sale de ActivityThread.currentApplication() por reflexion,
+ *    con fallback a MainMenu.instance si es un Context. Si no
+ *    hay contexto, no hay toast, pero el log SIEMPRE queda.
+ *
+ * Fases (paso): App / holder / getVar / getPlayerCars / cmd /
+ * getCar / ctor / scan / siembra. El contador y el paso dicen
+ * DONDE fallo, no solo que fallo.
+ *
+ * Java 8, sin lambdas. Solo reflexion (patron DealerGears).
+ * Una clase interna anonima (GarageSeed$1, el Runnable del
+ * toast); el instalador instala todos los GarageSeed*.smali.
+ */
+public class GarageSeed {
+    /** Autos originales en cars.bin (TotalFix limpio = 110).
+     *  Los generados (horneados o no) tienen tipo >= 110. */
+    public static final int BASE_COUNT = 110;
+
+    private static final String TAG = "GarageSeed";
+
+    // --- Diagnostico (se resetea en cada seedOriginals()) ---
+    private static String paso = "-";
+    private static String nota = "";
+    private static int antes = -1;
+    private static int despues = -1;
+    private static int agregados = 0;
+    private static int faltaban = 0;
+    private static int getCarNull = 0;
+    private static int getCarErr = 0;
+    private static int ctorErr = 0;
+    private static int scanErr = 0;
+    private static String primerGetCarErr = "";
+    private static String primerCtorErr = "";
+
+    /** Siembra los originales que falten en el garage. Nunca
+     *  tira excepcion: un fallo aqui no debe romper el arranque. */
+    public static void seedOriginals() {
+        resetDiag();
+        try {
+            seedInner();
+            logResumen();
+            toastResumen();
+        } catch (Throwable t) {
+            Log.e(TAG, "GarageSeed ERROR paso=" + paso
+                    + (nota.length() > 0 ? " nota=" + nota : "")
+                    + " : " + t.getClass().getName() + ": "
+                    + t.getMessage(), t);
+            toast("GarageSeed: error en " + paso + ": "
+                    + corto(t.getClass().getSimpleName() + ": "
+                    + t.getMessage()));
+        }
+    }
+
+    private static void resetDiag() {
+        paso = "-";
+        nota = "";
+        antes = -1;
+        despues = -1;
+        agregados = 0;
+        faltaban = 0;
+        getCarNull = 0;
+        getCarErr = 0;
+        ctorErr = 0;
+        scanErr = 0;
+        primerGetCarErr = "";
+        primerCtorErr = "";
+    }
+
+    private static void logResumen() {
+        Log.i(TAG, "GarageSeed fin: antes=" + antes
+                + " despues=" + despues
+                + " agregados=" + agregados
+                + " faltaban=" + faltaban
+                + " getCarNull=" + getCarNull
+                + " getCarErr=" + getCarErr
+                + " ctorErr=" + ctorErr
+                + " scanErr=" + scanErr
+                + (nota.length() > 0 ? " nota=" + nota : "")
+                + (primerGetCarErr.length() > 0
+                        ? " getCar1=" + primerGetCarErr : "")
+                + (primerCtorErr.length() > 0
+                        ? " ctor1=" + primerCtorErr : ""));
+    }
+
+    private static void toastResumen() {
+        if (nota.length() > 0) {
+            toast("GarageSeed: sin siembra (" + nota + ")");
+            return;
+        }
+        toast("GarageSeed: " + antes + " en lista, "
+                + agregados + " agregados");
+    }
+
+    private static void seedInner() throws Exception {
+        Log.i(TAG, "GarageSeed inicio");
+        // App.get(PlayerDataHolder.class).getVar().getPlayerCars()
+        paso = "App";
+        Class<?> appCls = Class.forName("cm.common.gdx.app.App");
+        Method appGet = appCls.getMethod("get", Class.class);
+        paso = "holder";
+        Class<?> holderCls = Class.forName(
+                "com.creativemobile.DragRacing.api.PlayerDataHolder");
+        Object holder = appGet.invoke(null, holderCls);
+        if (holder == null) {
+            nota = "holder null";
+            return;
+        }
+        paso = "getVar";
+        Object vars = getMethod(holderCls, "getVar").invoke(holder);
+        if (vars == null) {
+            nota = "vars null";
+            return;
+        }
+        paso = "getPlayerCars";
+        Object carsObj = getMethod(vars.getClass(), "getPlayerCars")
+                .invoke(vars);
+        if (!(carsObj instanceof ArrayList)) {
+            nota = "getPlayerCars no es ArrayList";
+            return;
+        }
+        ArrayList owned = (ArrayList) carsObj;
+        antes = owned.size();
+
+        // CarModelData.getCar(EngineInterface, int) (como
+        // buyNewCar: con EngineInterface null, que es lo que el
+        // propio juego pasa al comprar).
+        paso = "cmd";
+        Class<?> cmdCls = Class.forName(
+                "com.creativemobile.DragRacing.api.CarModelData");
+        Object cmd = appGet.invoke(null, cmdCls);
+        if (cmd == null) {
+            nota = "CarModelData null";
+            return;
+        }
+        paso = "getCar";
+        Class<?> engineIfCls = Class.forName("cm.graphics.EngineInterface");
+        Method getCar = getMethod(cmdCls, "getCar",
+                new Class[]{engineIfCls, int.class});
+
+        // new PlayerCarSetting(Car, idx) (como buyNewCar).
+        paso = "ctor";
+        Class<?> carCls = Class.forName(
+                "com.creativemobile.engine.game.Car");
+        Class<?> settingCls = Class.forName(
+                "com.creativemobile.engine.game.PlayerCarSetting");
+        Constructor<?> settingCtor = getCtor(settingCls,
+                new Class[]{carCls, int.class});
+        Method getCarType = getMethod(settingCls, "getCarType");
+        Method getIdx = getMethod(settingCls, "getIdx");
+
+        // Todo el escaneo + siembra bajo el mismo candado de la
+        // lista (R4): initPins es un momento tranquilo, pero otro
+        // hilo podria estar recorriendola. En la practica la
+        // mayoria ya esta (solo faltan los 4x4, los de CM y los
+        // Jaguar), asi que getCar se llama pocas veces.
+        paso = "scan";
+        synchronized (owned) {
+            Set<Integer> haveTypes = new HashSet<Integer>();
+            Set<Integer> usedIdx = new HashSet<Integer>();
+            int n = owned.size();
+            for (int i = 0; i < n; i++) {
+                Object s = owned.get(i);
+                if (s == null) continue;
+                try {
+                    haveTypes.add((Integer) getCarType.invoke(s));
+                } catch (Throwable t) {
+                    // setting sin tipo: no se cuenta
+                    scanErr++;
+                }
+                try {
+                    usedIdx.add((Integer) getIdx.invoke(s));
+                } catch (Throwable t) {
+                    // setting sin idx: no se cuenta
+                }
+            }
+            paso = "siembra";
+            for (int type = 0; type < BASE_COUNT; type++) {
+                if (haveTypes.contains(Integer.valueOf(type))) continue;
+                faltaban++;
+                Object car;
+                try {
+                    car = getCar.invoke(cmd, null, Integer.valueOf(type));
+                } catch (Throwable t) {
+                    getCarErr++;
+                    if (primerGetCarErr.length() == 0) {
+                        primerGetCarErr = corto(t.getClass().getSimpleName()
+                                + ": " + t.getMessage());
+                    }
+                    continue;
+                }
+                if (car == null) {
+                    getCarNull++;
+                    continue;
+                }
+                // Menor slot libre (misma logica que
+                // PlayerLayer.findFreeIdx, que es privado).
+                int idx = 0;
+                while (usedIdx.contains(Integer.valueOf(idx))) idx++;
+                Object setting;
+                try {
+                    setting = settingCtor.newInstance(
+                            car, Integer.valueOf(idx));
+                } catch (Throwable t) {
+                    ctorErr++;
+                    if (primerCtorErr.length() == 0) {
+                        primerCtorErr = corto(t.getClass().getSimpleName()
+                                + ": " + t.getMessage());
+                    }
+                    continue;
+                }
+                if (setting == null) continue;
+                // idx <= size() siempre: si todos los slots
+                // 0..size-1 estan usados, idx == size y
+                // add(size, x) es anexar; si hay hueco, idx es
+                // ese hueco (< size). Nunca tira.
+                owned.add(idx, setting);
+                usedIdx.add(Integer.valueOf(idx));
+                haveTypes.add(Integer.valueOf(type));
+                agregados++;
+            }
+            despues = owned.size();
+        }
+    }
+
+    // --- Toast (solo diagnostico: nunca rompe la siembra) ---
+    private static void toast(final String s) {
+        try {
+            final Context c = appContext();
+            if (c == null) return;
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                public void run() {
+                    try {
+                        Toast.makeText(c, s, Toast.LENGTH_LONG).show();
+                    } catch (Throwable t) {
+                        Log.e(TAG, "GarageSeed toast fallo: " + t, t);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            // Sin toast, pero el log SIEMPRE queda.
+        }
+    }
+
+    // Contexto de la app sin depender de una Activity:
+    // ActivityThread.currentApplication() por reflexion (la
+    // clase es oculta: solo se nombra por string, no se
+    // importa), con fallback a MainMenu.instance si es Context.
+    private static Context appContext() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method m = at.getMethod("currentApplication");
+            Object app = m.invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable t) {
+        }
+        try {
+            Class<?> mm = Class.forName(
+                    "com.creativemobile.DragRacing.menus.MainMenu");
+            Field f = null;
+            try {
+                f = mm.getField("instance");
+            } catch (Throwable t) {
+                f = mm.getDeclaredField("instance");
+                f.setAccessible(true);
+            }
+            if (f != null) {
+                Object inst = f.get(null);
+                if (inst instanceof Context) return (Context) inst;
+            }
+        } catch (Throwable t) {
+        }
+        return null;
+    }
+
+    private static String corto(String s) {
+        if (s == null) return "";
+        if (s.length() > 40) return s.substring(0, 40);
+        return s;
+    }
+
+    // --- Reflexion con fallback (patron DealerGears) ---
+    private static Method getMethod(Class<?> c, String name,
+            Class<?>... params) throws Exception {
+        try {
+            return c.getMethod(name, params);
+        } catch (NoSuchMethodException e) {
+            Method m = c.getDeclaredMethod(name, params);
+            m.setAccessible(true);
+            return m;
+        }
+    }
+
+    private static Constructor<?> getCtor(Class<?> c,
+            Class<?>... params) throws Exception {
+        try {
+            return c.getConstructor(params);
+        } catch (NoSuchMethodException e) {
+            Constructor<?> k = c.getDeclaredConstructor(params);
+            k.setAccessible(true);
+            return k;
+        }
+    }
+}
+"""
+
+
+# Fuente que se instala: limpia o diagnostico segun --diag.
+if DIAG:
+    MARK = "garageseed_diag"
+JAVA_SRC = GARAGESEED_JAVA_DIAG if DIAG else GARAGESEED_JAVA
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def localizar(rel):
+    """Busca un .smali en dec_totalfix/smali_classes*/...; exige 1."""
+    hits = sorted(glob.glob(os.path.join("dec_totalfix",
+                                         "smali_classes*", rel)))
+    if not hits:
+        fail("no se hallo dec_totalfix/smali_classes*/%s" % rel)
+    if len(hits) != 1:
+        fail("dec_totalfix/smali_classes*/%s aparece %d veces: %s"
+             % (rel, len(hits), ", ".join(hits)))
+    return hits[0]
+
+
+def contar(texto, aguja, que, exacto=None):
+    n = texto.count(aguja)
+    if exacto is not None and n != exacto:
+        fail("ancla %s: aparece %d veces (se esperaba %d)"
+             % (que, n, exacto))
+    if n == 0:
+        fail("ancla %s: no aparece (el archivo no es el esperado?)"
+             % que)
+    return n
+
+
+def pre_vuelo(msv_p, pl_p):
+    print("== Pre-vuelo (anclas en el smali VIVO) ==")
+    msv = read(msv_p)
+    # initPins: el metodo del gancho.
+    contar(msv, ".method private initPins(Lcm/graphics/EngineInterface;)V",
+           "initPins", exacto=1)
+    # La linea del final de initPins (tras ella van return-void y
+    # .end method). Debe aparecer 1 vez en todo el archivo (la
+    # definicion del metodo es ".method private selectLastPin()V",
+    # distinta).
+    contar(msv, SELECT_LAST_PIN, "selectLastPin() en initPins",
+           exacto=1)
+    # ... y debe estar DENTRO de initPins, seguida de return-void
+    # y .end method (con blancos de por medio, si los hay).
+    ini = msv.index(".method private initPins(")
+    fin = msv.index(".end method", ini)
+    bloque = msv[ini:fin]
+    if SELECT_LAST_PIN not in bloque:
+        fail("selectLastPin() no esta dentro de initPins")
+    pos = bloque.index(SELECT_LAST_PIN) + len(SELECT_LAST_PIN)
+    resto = [ln.strip() for ln in bloque[pos:].splitlines()
+             if ln.strip() != ""
+             # Si el gancho YA esta instalado, sus dos lineas
+             # (comentario + invoke-static) estan entre
+             # selectLastPin() y return-void: se saltan para que
+             # el pre-vuelo no aborte en la 2a corrida (leccion
+             # del bug de idempotencia: la 2a corrida debe decir
+             # "ya aplicada", no abortar).
+             and ln.strip() != HOOK_COMMENT.strip()
+             and ln.strip() != HOOK.strip()]
+    if len(resto) < 1 or resto[0] != "return-void":
+        fail("tras selectLastPin() en initPins no viene "
+             "return-void (el final del metodo cambio?)")
+    # initCashBar: prueba de que el dato del jugador ya esta
+    # cargado en esta clase (lee el dinero).
+    contar(msv, ".method private initCashBar(Lcm/graphics/EngineInterface;)V",
+           "initCashBar", exacto=1)
+    contar(msv, "getPlayerCash", "getPlayerCash en ModeSelectionView")
+    print("  OK [ModeSelectionView: initPins + selectLastPin + "
+          "initCashBar]")
+    pl = read(pl_p)
+    contar(pl, ".method public hasPlayerCar(I)Z",
+           "hasPlayerCar", exacto=1)
+    contar(pl, ".method public buyNewCar(Lcom/creativemobile/engine/game/Car;IIII)",
+           "buyNewCar", exacto=1)
+    contar(pl, ".method private findFreeIdx(I)I",
+           "findFreeIdx", exacto=1)
+    contar(pl, "getPlayerCars()Ljava/util/ArrayList;",
+           "getPlayerCars")
+    contar(pl, "PlayerCarSetting;-><init>(Lcom/creativemobile/engine/game/Car;I)V",
+           "PlayerCarSetting(Car, int)")
+    contar(pl, "CarModelData;->getCar(Lcm/graphics/EngineInterface;I)",
+           "CarModelData.getCar(EngineInterface, int)")
+    print("  OK [PlayerLayer: hasPlayerCar + buyNewCar + "
+          "findFreeIdx + getPlayerCars + getCar]")
+    # Sanidad del Java incrustado (antes de escribir nada).
+    for need in ("seedOriginals", "BASE_COUNT = 110",
+                 "getPlayerCars", "getCarType", "getIdx",
+                 "PlayerCarSetting", "CarModelData",
+                 "PlayerDataHolder"):
+        if need not in JAVA_SRC:
+            fail("el Java incrustado no trae %s (error interno)"
+                 % need)
+    if DIAG:
+        for need in ("android.util.Log", "android.widget.Toast",
+                     "TAG = \"GarageSeed\"",
+                     "logResumen", "appContext"):
+            if need not in JAVA_SRC:
+                fail("el Java DIAGNOSTICO incrustado no trae %s "
+                     "(error interno)" % need)
+    else:
+        if "android.util.Log" in JAVA_SRC or "android.widget.Toast" in JAVA_SRC:
+            fail("el Java LIMPIO incrustado trae Log/Toast "
+                 "(error interno)")
+    # Las menciones en los COMENTARIOS del Java no cuentan
+    # (hablan de buyNewCar para explicar que NO se llama): lo
+    # que delata una llamada real es el nombre ENTRE COMILLAS
+    # (reflexion: getMethod(..., "buyNewCar")). En el smali
+    # (sin comentarios) el chequeo si es sin comillas.
+    for prohibido in ('"buyNewCar"', '"Flurry"', '"saveData"',
+                      '"addPlayerCash"'):
+        if prohibido in JAVA_SRC:
+            fail("el Java incrustado trae %s (no debe tocar la "
+                 "compra)" % prohibido)
+    print("  OK [GarageSeed.java incrustado (%s): seedOriginals + "
+          "BASE_COUNT 110, sin buyNewCar/Flurry]"
+          % ("DIAGNOSTICO" if DIAG else "limpio"))
+
+
+def estado(msv_p):
+    """Mira el .smali INSTALADO (no solo el Java): devuelve
+    (gancho_en_msv, clase_instalada_en_el_modo_pedido).
+    La clase debe coincidir con el modo (--diag o limpio): si
+    esta instalada la otra version, se considera NO instalada
+    y se reinstala (asi se cambia de limpio a diagnostico y
+    viceversa sin tocar el gancho)."""
+    msv = read(msv_p)
+    gancho = HOOK in msv
+    clase = False
+    if os.path.exists(GARAGESEED_SMALI):
+        s = read(GARAGESEED_SMALI)
+        base = (".class public Lcom/mod/GarageSeed;" in s
+                and "seedOriginals()V" in s
+                and "getPlayerCars" in s)
+        tiene_log = "Landroid/util/Log;" in s
+        # Diagnostico: la clase loguea (Log en GarageSeed.smali).
+        # Limpia: la clase NO loguea.
+        clase = base and (tiene_log if DIAG else not tiene_log)
+    return gancho, clase
+
+
+def parchear_msv(msv_p):
+    print("== Gancho en ModeSelectionView.initPins() ==")
+    src = read(msv_p)
+    if HOOK in src:
+        print("  el gancho ya esta en %s" % msv_p)
+        return False
+    n = src.count(SELECT_LAST_PIN)
+    if n != 1:
+        fail("ancla selectLastPin: aparece %d veces (se esperaba 1)"
+             % n)
+    nuevo = (SELECT_LAST_PIN + "\n\n" + HOOK_COMMENT + "\n" + HOOK)
+    src = src.replace(SELECT_LAST_PIN, nuevo, 1)
+    if src.count(HOOK) != 1:
+        fail("verificacion: el gancho quedo %d veces (se esperaba 1)"
+             % src.count(HOOK))
+    if src.count(SELECT_LAST_PIN) != 1:
+        fail("verificacion: selectLastPin quedo %d veces"
+             % src.count(SELECT_LAST_PIN))
+    backup(msv_p, BAK)
+    write(msv_p, src)
+    print("  OK [invoke-static GarageSeed.seedOriginals()V al final "
+          "de initPins, tras selectLastPin()]")
+    return True
+
+
+def escribir_java():
+    print("== trabajo/GarageSeed.java (%s) =="
+          % ("DIAGNOSTICO" if DIAG else "limpio"))
+    if os.path.exists(JAVA_SEED):
+        viejo = read(JAVA_SEED)
+        if viejo == JAVA_SRC:
+            print("  ya existe y es identico: no se reescribe")
+            return
+        backup(JAVA_SEED, BAK)
+        print("  (existia con otro contenido: respaldo %s)"
+              % (JAVA_SEED + BAK))
+    write(JAVA_SEED, JAVA_SRC)
+    print("  OK [GarageSeed.java escrito desde el instalador]")
+
+
+def instalar_clase():
+    print("== Compilar e instalar GarageSeed.java (%s) =="
+          % ("DIAGNOSTICO" if DIAG else "limpio"))
+    if not os.path.exists(JAVA_SEED):
+        fail("no esta %s" % JAVA_SEED)
+    src = read(JAVA_SEED)
+    if src != JAVA_SRC:
+        fail("trabajo/GarageSeed.java no es la version %s "
+             "(¿se edito a mano?)" % ("DIAGNOSTICO" if DIAG else "limpia"))
+    for need in ("seedOriginals", "BASE_COUNT = 110",
+                 "getPlayerCars", "getCarType", "getIdx",
+                 "PlayerCarSetting", "CarModelData"):
+        if need not in src:
+            fail("GarageSeed.java no trae %s antes de compilar"
+                 % need)
+    if DIAG:
+        for need in ("android.util.Log", "android.widget.Toast"):
+            if need not in src:
+                fail("GarageSeed.java DIAGNOSTICO no trae %s" % need)
+    else:
+        for prohibido in ("android.util.Log", "android.widget.Toast"):
+            if prohibido in src:
+                fail("GarageSeed.java LIMPIO trae %s" % prohibido)
+    # Como arriba: entre comillas (una llamada real por
+    # reflexion); las menciones en comentarios no cuentan.
+    for prohibido in ('"buyNewCar"', '"Flurry"', '"saveData"'):
+        if prohibido in src:
+            fail("GarageSeed.java trae %s (no debe tocar la compra)"
+                 % prohibido)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_SEED, "java/src/com/mod/GarageSeed.java")
+    home = os.path.expanduser("~")
+    # Limpiar intermedios viejos: si una corrida anterior (p. ej.
+    # la DIAGNOSTICO, con su clase interna $1 del Runnable del
+    # toast) dejo GarageSeed*.class en java/out, el glob de abajo
+    # los volveria a empaquetar y la version LIMPIA no quedaria
+    # limpia. Lo mismo para los .smali de java/smali.
+    for viejo in glob.glob("java/out/com/mod/GarageSeed*.class"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/smali/com/mod/GarageSeed*.smali"):
+        os.remove(viejo)
+    # NUNCA *.java: solo el archivo tocado (el wildcard falla
+    # porque otros archivos necesitan stubs). GarageSeed no
+    # necesita stub: no referencia a ninguna clase com.mod.
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/GarageSeed.java"],
+        "javac")
+    clases = sorted(set(glob.glob("java/out/com/mod/GarageSeed*.class")))
+    print("  clases:", len(clases),
+          [os.path.basename(c) for c in clases])
+    if not clases:
+        fail("javac no produjo GarageSeed*.class")
+    os.makedirs("java/dex", exist_ok=True)
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(glob.glob("java/smali/com/mod/GarageSeed*.smali")))
+    if not smalis:
+        fail("baksmali no produjo GarageSeed*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    if "GarageSeed.smali" not in halladas:
+        fail("baksmali no produjo GarageSeed.smali")
+    s = read(os.path.join("java/smali/com/mod", "GarageSeed.smali"))
+    for need in ("seedOriginals()V",
+                 ".class public Lcom/mod/GarageSeed;",
+                 "getPlayerCars", "getCarType", "getIdx",
+                 "PlayerCarSetting", "CarModelData",
+                 "PlayerDataHolder", "monitor-enter", "monitor-exit"):
+        if need not in s:
+            fail("GarageSeed.smali no trae %s" % need)
+    for prohibido in ("buyNewCar", "Flurry", "saveData"):
+        if prohibido in s:
+            fail("GarageSeed.smali trae %s (no debe tocar la compra)"
+                 % prohibido)
+    if DIAG:
+        # El Log vive en GarageSeed.smali; el Toast, en la
+        # clase interna anonima del Runnable (GarageSeed$1).
+        if "Landroid/util/Log;" not in s:
+            fail("GarageSeed.smali DIAGNOSTICO no trae Log")
+        if "GarageSeed" not in s:
+            fail("GarageSeed.smali DIAGNOSTICO no trae el tag")
+        smali1 = os.path.join("java/smali/com/mod",
+                              "GarageSeed$1.smali")
+        if os.path.exists(smali1):
+            s1 = read(smali1)
+            if "Toast" not in s1:
+                fail("GarageSeed$1.smali no trae Toast")
+            for prohibido in ("buyNewCar", "Flurry", "saveData"):
+                if prohibido in s1:
+                    fail("GarageSeed$1.smali trae %s" % prohibido)
+        print("  OK [smali DIAGNOSTICO: Log + Toast + seedOriginals, "
+              "sin buyNewCar/Flurry]")
+    else:
+        if "Landroid/util/Log;" in s:
+            fail("GarageSeed.smali LIMPIO trae Log (error interno)")
+        print("  OK [smali: seedOriginals + getPlayerCars/getCarType/"
+              "getIdx + synchronized, sin buyNewCar/Flurry]")
+    os.makedirs(CLASES5_MOD, exist_ok=True)
+    for sm in smalis:
+        dst = os.path.join(CLASES5_MOD, os.path.basename(sm))
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(sm, dst)
+        print("  instalado:", dst)
+    # Quitar del instalado los GarageSeed*.smali que esta version
+    # YA NO PRODUCE (p. ej. GarageSeed$1.smali al pasar de
+    # DIAGNOSTICO a limpio): si no, quedan como codigo muerto en
+    # el APK y la "limpia" no es limpia. Con respaldo antes de
+    # quitar (backup() no sobrescribe uno existente).
+    for viejo in sorted(glob.glob(os.path.join(CLASES5_MOD,
+                                               "GarageSeed*.smali"))):
+        if os.path.basename(viejo) not in halladas:
+            backup(viejo, BAK)
+            os.remove(viejo)
+            print("  quitado (ya no se produce):", viejo)
+
+
+def main():
+    msv_p = localizar(os.path.join(
+        "com/creativemobile/engine/view/modeselection",
+        "ModeSelectionView.smali"))
+    pl_p = localizar(os.path.join(
+        "com/creativemobile/engine/view", "PlayerLayer.smali"))
+    print("ModeSelectionView:", msv_p)
+    print("PlayerLayer:", pl_p)
+    pre_vuelo(msv_p, pl_p)
+    gancho, clase = estado(msv_p)
+    print("Estado instalado (%s): gancho=%s clase=%s"
+          % ("DIAGNOSTICO" if DIAG else "limpio", gancho, clase))
+    if gancho and clase:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("  (no se recompilo ni reinstalo nada)")
+        return
+    if not clase:
+        escribir_java()
+        instalar_clase()
+    if not gancho:
+        parchear_msv(msv_p)
+    # Verificacion final sobre lo INSTALADO.
+    gancho2, clase2 = estado(msv_p)
+    if not gancho2:
+        fail("verificacion final: el gancho no quedo en %s" % msv_p)
+    if not clase2:
+        fail("verificacion final: GarageSeed.smali (%s) no quedo "
+             "instalado" % ("DIAGNOSTICO" if DIAG else "limpio"))
+    print("LISTO. Marca: " + MARK)
+    if DIAG:
+        print("  Version DIAGNOSTICO instalada. Tras el build, abrir")
+        print("  el juego y pegar el Toast + la salida de:")
+        print("    adb logcat -d -s GarageSeed")
+        print("  (si el logcat sale vacio, el gancho no corrio).")
+        print("  Para volver a la limpia: python3 trabajo/")
+        print("  instalar_garageseed.txt  (sin --diag)")
+    print("  Siguiente: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,169 @@
+#!/bin/bash
+# Commit beta 8.1 (7 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-8.1/:
+#  - el APK construido (Drag Racing Extended beta 8.1.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Reemplaza a la beta 8.0.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta81.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-8.1"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 8.1 =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 8.1.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 8.1.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 8.1 (7 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos originales.
+Reemplaza a la beta 8.0. Base: beta 8.0 + sonido One-77/Tuatara + GarageSeed.
+
+1) SONIDO ONE-77 Y TUATARA (6 dic 17:36, INSTALADO).
+   - La base TotalFix NO traia el fix del 25 nov: el mid
+     (sonido de medias RPM, donde el auto pasa la mayor parte
+     de la carrera) apuntaba a un archivo que NO existe.
+     One-77 (idx 14): mid 5 -> 18 (queda 18/18/18).
+     Tuatara (idx 56): mid 16 -> 2 (queda 15/2/15).
+   - Solo cambia el mid en cars.bin (fijar_sonido_totalfix.txt);
+     copiar un .ogg nuevo a res/raw NO funciona (apktool lo mete
+     en el APK pero NO lo registra en resources.arsc).
+   - Respaldo: dec_totalfix/assets/cars.bin.antes_sonido.
+
+2) GARAGESEED (6 dic 17:50 - 7 dic 03:11, INSTALADO Y
+   VERIFICADO EN JUEGO).
+   - Los 4x4 y los autos originalmente en CM (como el Aston
+     One-77) nunca estuvieron comprados por defecto; el mod
+     original de mucho dinero los desbloqueaba, pero ESA FUNCION
+     SE ELIMINO y NO se toca (ni la compra ni el desbloqueo).
+   - Clase nueva com.mod.GarageSeed (solo reflexion, patron
+     DealerGears): seedOriginals() idempotente, para type 0..109
+     (BASE_COUNT=110). Si un original falta en la lista de
+     poseidos (PlayerDataVariables.getPlayerCars()), crea un
+     PlayerCarSetting y lo anade. Sin cobrar, sin Flurry, sin
+     logros, sin buyNewCar, sin saveData; solo type<110
+     (creados/horneados no se tocan).
+   - Gancho al final de ModeSelectionView.initPins(), tras
+     selectLastPin(). OJO: al abrir el juego NO se muestra la
+     pantalla de seleccion de modo (restaura otra pantalla), asi
+     que el gancho corre al entrar al MENU PRINCIPAL, no al
+     arrancar. Ahi si se dispara.
+   - VERIFICADO: 1a vez de 60 a 110 (agrego 50: los 4x4, los de
+     CM y los Jaguar), 2a y 3a vez 0 agregados (idempotente, sin
+     duplicados, sin errores). El garage tiene los 110
+     (Melissa 7 dic 03:11: "Si ahi estan todos").
+   - Version DIAGNOSTICO instalada por decision de Melissa
+     (7 dic 03:12) para verificar que funcionaba: mostraba el
+     toast "GarageSeed: 110 en lista, 0 agregados" cada vez que
+     se abria el menu principal. Verificado en juego y, una vez
+     confirmado, Melissa decidio (7 dic 04:35) VOLVER A LA
+     LIMPIA (sin toast): python3 trabajo/instalar_garageseed.txt
+     (sin --diag). Esta beta 8.1 actualizada trae la version
+     LIMPIA, sin toast. Para volver a la diagnostico:
+     python3 trabajo/instalar_garageseed.txt --diag.
+   - RIESGO ACEPTADO (R1): si se vende un original, al
+     siguiente arranque VUELVE (comportamiento "por defecto").
+   - Respaldo: *.antes_garageseed. Diseno en
+     diseno_garage_por_defecto.txt; instalador
+     instalar_garageseed.txt (acepta --diag).
+
+3) LO QUE YA TRAIA LA BETA 8.0 (6 dic 17:34).
+   - Editor post-creacion Fases 1-6 (EDITAR AUTO, fondo del
+     garage, pellizcar/arrastrar, fantasma con guias, GUARDAR
+     con recentrado y rechazo, lista de 110 referencias,
+     flama real con arrastre desde la izquierda, RUEDA F y
+     RUEDAS).
+   - Tamano resuelto (escala comun, AVAIL 0.50, LINEA_Y 0.7667).
+   - Simplificacion de la creacion (comparador solo con
+     Referencia; traccion en el formulario general).
+   - APK LIMPIO: solo los 110 originales (indices 0-109).
+     DealerGears BASE_COUNT=110, ORIGINAL_COUNT=110,
+     BAKED_GENERATED vacio. Respaldo para volver a los 130 en
+     trabajo/respaldo_limpio/.
+   - Fix precio 0 con plantilla manual, fix lienzo sin desfase
+     (sizePos + reseteo a Automatico), pantalla gris con
+     generados resuelta, logos Pronello y Puma dentro del APK,
+     Jesko 9 marchas, generador 1-10 marchas, Regera 1 marcha,
+     guarda nitro, niveles v1+v2, CurvePicker, auto-plantilla
+     sin creados, NitroView por bbox, parseo ".0".
+
+4) EDITOR: GUARDAR SIN LIMITE DE LIENZO + FIX2 (7 dic,
+   INSTALADO Y VERIFICADO EN JUEGO).
+   - El GUARDAR del editor rechazaba el achique a x0.91 con
+     "El PNG transformado no quedo como se esperaba": la
+     validacion exigia que el bbox medido coincidiera con el
+     esperado dentro de +-2 px (tolerancia marginal).
+   - Decisiones de Melissa: los originales son SOLO
+     comparativa; el auto se puede poner al tamano que se
+     quiera; SIN LIMITE DE LIENZO (si el bbox no cabe, el
+     lienzo CRECE, no se rechaza); el punto es ponerlo DEL
+     TAMANO DE BBOX QUE SE QUIERA, en cualquier lienzo mas
+     grande o mas chico.
+   - FIX1 (instalar_careditor_guardar_fix.txt): se elimino la
+     regla "No cabe en el lienzo"; si el bbox no cabe, el
+     lienzo crece por eje (bbox + 2x4 px de margen); el fx usa
+     los mismos ftx/fty finales que el PNG; validacion gruesa
+     (max 8 px, 5% del esperado) con los numeros reales en el
+     toast.
+   - FIX2 (instalar_careditor_guardar_fix2.txt): CAUSA EXACTA
+     (reproducida con Skia real): los pixelitos de la llave de
+     oro tienen alfa bajo (~12-25, apenas sobre el umbral 10
+     del bbox()); al remuestrear con bilineal, un pixelito 1x1
+     de alfa ~20 se diluye bajo 10 y desaparece del bbox
+     medido (a x0.86 media 306 en vez de 330). Se ELIMINA la
+     comparacion del bbox medido contra el teorico (la
+     transformada es matematica exacta p' = p*s + t y el fx
+     usa la misma formula, asi que PNG y fx son coherentes por
+     construccion); la validacion solo caza PNG en blanco, sin
+     escalar o con dimensiones mal. Y RE-SELLADO DEL BORDE: tras
+     remuestrear, los pixeles del borde del bbox fuente se
+     re-escriben con alfa 255, si no los pixelitos se perderian
+     y el auto saldria ~8% MAS GRANDE en el juego de lo
+     ajustado.
+   - VERIFICADO EN JUEGO (Melissa 7 dic 04:34): "justo, ya
+     quedo, incluso probe con otro auto y funciona". Ahora
+     CUALQUIER tamano de bbox guarda (achique, agrande,
+     cualquier lienzo, mas grande o mas chico que la
+     referencia) y el tamano en el juego coincide con lo que
+     se ve en el editor.
+   - Instaladores: instalar_careditor_guardar_fix.txt y
+     instalar_careditor_guardar_fix2.txt (marcas
+     careditor_guardar_fix / careditor_guardar_fix2).
+
+PENDIENTES (no en este commit):
+   - Parche CarBuilder al crear para que el registro use
+     frontWheelY (hoy los creados salen con Y1=Y2=67.90).
+     Diseno + instalador de diagnostico en
+     diseno_fase6_carbuilder_horneados.txt /
+     instalar_carbuilder_frontwheely.txt (no modifican nada).
+   - Horneados editables: el PNG si se puede sobrescribir en
+     /sdcard/addcars/, pero el fx vive en cars.bin y la entrada
+     duplicada en cars_extra.bin es riesgosa (probablemente
+     duplica el auto). Diseno en el mismo documento.
+   - Curva auto-seleccionada por el lienzo (al cambiar el
+     lienzo, la curva de ese lienzo se selecciona sola).
+   - Re-crear los autos frescos en la limpia (Jetta VR6 Mk4,
+     Golf Clubsport S, VUHL 05, XTR, Pronello, Puma, Jesko,
+     Regera, Koenigsegg, Monte Carlo, Golf GTI 24/Mk1,
+     Mastretta MXT) con precio y nivel bien.
+   - Colgado de la carga de carrera con creados (diagnostico
+     diagnosticar_carga_carrera.txt, sin correr).
+   - Verificaciones de la Fase 4: el recentrado automatico
+     (ahora con lienzo que crece) y el segundo GUARDAR "Sin
+     cambios", RUEDA F y RUEDAS tras el fix2 (no se tocaron,
+     pero falta confirmarlos en juego).
+   - Verificar en juego el sonido del One-77 y el Tuatara en
+     carrera (el fix esta instalado; falta la prueba en juego).
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 8.1 LISTO en $RESPALDO"
+ls -la "$RESPALDO"
+

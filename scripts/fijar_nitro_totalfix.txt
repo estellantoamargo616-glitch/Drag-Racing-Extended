@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Fija nitroPosition (X, Y) en cars.bin (TotalFix) para los autos indicados.
+Usa el mismo parseo que dump_nitro.txt: tras brakeCaliper2 viene
+nitroPosition (2 ints) y luego 3 floats de color de caliper.
+Uso: python3 fijar_nitro_totalfix.txt "idx:X:Y" ["idx:X:Y" ...]
+  o tambien por NOMBRE (interno o visible):
+  python3 fijar_nitro_totalfix.txt "Golf_GTI_24:-24:102" "Hummer H3 Alpha:-31:109"
+  idx = indice del auto en cars.bin (ver dump_nitro.txt)
+  X, Y = nuevos enteros de nitroPosition
+Ejemplo: python3 fijar_nitro_totalfix.txt "113:-30:102"
+Hace respaldo a dec_totalfix/assets/cars.bin.antes_nitro antes de tocar nada.
+NOTA: dec_totalfix vive en la RAIZ del proyecto, no en trabajo/.
+"""
+import struct, os, sys, shutil
+
+P = os.path.expanduser("~/4-proyecto drag racing/dec_totalfix/assets/cars.bin")
+
+class R:
+    def __init__(s, d, o=0): s.d = d; s.o = o
+    def skip(s, n): s.o += n
+    def int(s):
+        v = struct.unpack_from('<i', s.d, s.o)[0]; s.o += 4; return v
+    def utf(s):
+        n = (s.d[s.o] << 8) | s.d[s.o + 1]
+        a = s.o + 2; s.o = a + n
+        return s.d[a:a + n].decode('utf-16le', 'replace'), a - 2, s.o
+
+def rec(r):
+    st = r.o
+    name, _, _ = r.utf()
+    desc, _, _ = r.utf()
+    price = r.int()
+    r.skip(5 * 4)
+    r.skip(4); r.skip(4)
+    weight = r.int()
+    r.skip(4)
+    n = r.int(); r.skip(4 * n)
+    m = r.int(); r.skip(8 * m)
+    r.skip(15 * 4 + 3 + 6 * 4 + 6 * 4)
+    logo, ls, le = r.utf()
+    r.utf(); r.utf()
+    nitro_off = r.o
+    nx = r.int(); ny = r.int()
+    r.skip(12)
+    r.utf(); r.utf()
+    r.skip(8 + 28 + 1 + 4)
+    return dict(name=name, desc=desc, st=st, en=r.o, nitro=(nx, ny), nitro_off=nitro_off)
+
+if len(sys.argv) < 2:
+    print("Uso: python3 fijar_nitro_totalfix.txt \"idx:X:Y\" | \"Nombre:X:Y\" [...]")
+    sys.exit(1)
+
+d = bytearray(open(P, "rb").read())
+r = R(bytes(d))
+h = [r.int(), r.int(), r.int()]
+print(f"encabezado {h} | registros {h[2]}")
+# localizar offsets de todos
+offs = []
+for i in range(h[2]):
+    c = rec(r)
+    offs.append(c)
+print(f"fin parseo {r.o} / tamano {len(d)}")
+
+# indice por nombre interno y por nombre visible (desc)
+por_nombre = {}
+for i, c in enumerate(offs):
+    por_nombre.setdefault(c["name"], i)
+    por_nombre.setdefault(c.get("desc", ""), i)
+
+cambios = {}
+no_encontrados = []
+for a in sys.argv[1:]:
+    try:
+        ident, xs, ys = a.rsplit(":", 2)
+        ident = ident.strip()
+        x, y = int(xs), int(ys)
+    except ValueError:
+        print("Formato malo:", a, "(usa idx:X:Y o Nombre:X:Y)")
+        sys.exit(1)
+    # idx numerico o nombre
+    try:
+        idx = int(ident)
+    except ValueError:
+        if ident in por_nombre:
+            idx = por_nombre[ident]
+        else:
+            no_encontrados.append(ident)
+            continue
+    cambios[idx] = (x, y)
+
+if no_encontrados:
+    print("AVISO: no se encontraron estos nombres (se saltan):")
+    for n in no_encontrados:
+        print("  -", n)
+    print(f"se aplican {len(cambios)} cambios de {len(sys.argv)-1} argumentos")
+
+
+# respaldo
+bak = P + ".antes_nitro"
+shutil.copyfile(P, bak)
+print(f"respaldo -> {bak}")
+
+for idx, (x, y) in sorted(cambios.items()):
+    if idx < 0 or idx >= len(offs):
+        print(f"idx {idx} fuera de rango (0-{len(offs)-1})")
+        continue
+    c = offs[idx]
+    ox, oy = c["nitro"]
+    off = c["nitro_off"]
+    struct.pack_into('<i', d, off, x)
+    struct.pack_into('<i', d, off + 4, y)
+    print(f"idx {idx:3d} {c['name'][:28]:28s} nitro ({ox},{oy}) -> ({x},{y})  off={off}")
+
+open(P, "wb").write(d)
+print("listo. Reconstruye e instala para probar.")

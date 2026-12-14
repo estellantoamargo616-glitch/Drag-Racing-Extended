@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LIENZO = PLANTILLA (2 dic):
+Nueva opción "Plantilla" (pos 0) en el selector de tamaño del comparador.
+Cuando se elige, el auto nuevo sale DEL TAMAÑO DE SU PLANTILLA: se lee el
+_Detail.png de la plantilla (graphics/cars/<plantilla>_Detail.png) y se usa
+su tamaño como lienzo. Útil cuando el auto nuevo es parecido a su plantilla
+(VUHL ~ Elise); cuando no, se elige otro lienzo.
+Nuevo orden del selector:
+    0 = Plantilla (el tamaño de la plantilla)
+    1 = Seguir tipo
+    2 = Elise (272x136)
+    3 = Golf GTI (295x130)
+    4 = Firestarter (368x172)
+    5 = Camión (470x239)
+    6 = Personalizado
+Cambios:
+  - CarForm.buildSizeSelector: "Plantilla" primero.
+  - CarForm.applySize: reescrito entero (pos 0 resuelve el lienzo de la
+    plantilla con BitmapFactory; pos 1 Seguir tipo; 2-5 presets; 6 Personalizado).
+  - CarForm$7: Personalizado ahora es pos 6.
+  - SizeCompare: nuevo estático cmpAct (Activity), se fija en show().
+Requiere los parches de tamaño + comparador ya aplicados.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_lienzo_plantilla.txt
+Respaldo .antes_plantilla de cada archivo que toca.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_plantilla"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+def rep_once(path, old, new, tag):
+    s = read(path)
+    n = s.count(old)
+    if n != 1:
+        print("ERROR [%s]: ancla aparece %d veces (se esperaba 1) en %s" % (tag, n, path))
+        sys.exit(1)
+    write(path, s.replace(old, new, 1))
+    print("  OK [%s]" % tag)
+
+# ---------------------------------------------------------------- CarForm: "Plantilla" primero en el spinner
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+rep_once(CF,
+    '    const-string v3, "Seguir tipo"\n\n    invoke-virtual {v2, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z',
+    '    const-string v3, "Plantilla"\n\n    invoke-virtual {v2, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z\n\n    const-string v3, "Seguir tipo"\n\n    invoke-virtual {v2, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z',
+    "cf-plantilla-item")
+
+# ---------------------------------------------------------------- CarForm: reescribir applySize() entero
+s = read(CF)
+a = s.find(".method public static applySize()V")
+if a < 0:
+    print("ERROR [cf-applysize]: no se halló applySize()"); sys.exit(1)
+b = s.find(".end method", a)
+if b < 0:
+    print("ERROR [cf-applysize]: no se halló .end method de applySize()"); sys.exit(1)
+b = b + len(".end method")
+NEW_APPLY = """.method public static applySize()V
+    .locals 8
+    .catch Ljava/io/IOException; {:try_tpl .. :try_tpl_end} :catch_tpl
+
+    const/4 v0, 0x0
+
+    sput v0, Lcom/mod/ImageProc;->customW:I
+
+    sput v0, Lcom/mod/ImageProc;->customH:I
+
+    sget-object v0, Lcom/mod/CarForm;->sizeSpinner:Landroid/widget/Spinner;
+
+    if-eqz v0, :cond_done
+
+    invoke-virtual {v0}, Landroid/widget/Spinner;->getSelectedItemPosition()I
+
+    move-result v0
+
+    if-nez v0, :cond_seguir
+
+    # --- pos 0 = Plantilla: lienzo = _Detail.png de la plantilla ---
+    sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;
+
+    if-eqz v1, :cond_done
+
+    sget-object v2, Lcom/mod/SizeCompare;->cmpAct:Landroid/app/Activity;
+
+    if-eqz v2, :cond_done
+
+    :try_tpl
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v4, "graphics/cars/"
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string v4, "_Detail.png"
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-virtual {v2}, Landroid/app/Activity;->getAssets()Landroid/content/res/AssetManager;
+
+    move-result-object v2
+
+    invoke-virtual {v2, v3}, Landroid/content/res/AssetManager;->open(Ljava/lang/String;)Ljava/io/InputStream;
+
+    move-result-object v2
+
+    new-instance v3, Landroid/graphics/BitmapFactory$Options;
+
+    invoke-direct {v3}, Landroid/graphics/BitmapFactory$Options;-><init>()V
+
+    const/4 v4, 0x1
+
+    iput-boolean v4, v3, Landroid/graphics/BitmapFactory$Options;->inJustDecodeBounds:Z
+
+    invoke-static {v2, v3}, Landroid/graphics/BitmapFactory;->decodeStream(Ljava/io/InputStream;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;
+
+    iget v4, v3, Landroid/graphics/BitmapFactory$Options;->outWidth:I
+
+    iget v5, v3, Landroid/graphics/BitmapFactory$Options;->outHeight:I
+
+    invoke-virtual {v2}, Ljava/io/InputStream;->close()V
+
+    :try_tpl_end
+    if-lez v4, :cond_done
+
+    if-lez v5, :cond_done
+
+    sput v4, Lcom/mod/ImageProc;->customW:I
+
+    sput v5, Lcom/mod/ImageProc;->customH:I
+
+    const/4 v1, 0x1
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    goto :cond_done
+
+    :catch_tpl
+    move-exception v1
+
+    goto :cond_done
+
+    :cond_seguir
+    const/4 v1, 0x1
+
+    if-ne v0, v1, :cond_elise
+
+    # --- pos 1 = Seguir tipo: sin custom, sin resize ---
+    const/4 v1, 0x0
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    goto :cond_done
+
+    :cond_elise
+    const/4 v1, 0x1
+
+    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z
+
+    const/4 v1, 0x2
+
+    if-ne v0, v1, :cond_golf
+
+    const/16 v1, 0x110
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0x88
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_golf
+    const/4 v1, 0x3
+
+    if-ne v0, v1, :cond_fire
+
+    const/16 v1, 0x127
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0x82
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_fire
+    const/4 v1, 0x4
+
+    if-ne v0, v1, :cond_camion
+
+    const/16 v1, 0x170
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0xac
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_camion
+    const/4 v1, 0x5
+
+    if-ne v0, v1, :cond_pers
+
+    const/16 v1, 0x1d6
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0xef
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_pers
+    sget-object v1, Lcom/mod/CarForm;->sizeWEdit:Landroid/widget/EditText;
+
+    sget-object v2, Lcom/mod/CarForm;->sizeHEdit:Landroid/widget/EditText;
+
+    if-eqz v1, :cond_done
+
+    if-eqz v2, :cond_done
+
+    invoke-virtual {v1}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/String;->length()I
+
+    move-result v0
+
+    if-eqz v0, :cond_done
+
+    const/4 v3, 0x4
+
+    if-le v0, v3, :cond_done
+
+    invoke-static {v1}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v1
+
+    invoke-virtual {v2}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/String;->length()I
+
+    move-result v0
+
+    if-eqz v0, :cond_done
+
+    invoke-static {v2}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v2
+
+    const/16 v0, 0xc8
+
+    if-lt v1, v0, :cond_done
+
+    const/16 v0, 0x320
+
+    if-gt v1, v0, :cond_done
+
+    const/16 v0, 0x64
+
+    if-lt v2, v0, :cond_done
+
+    const/16 v0, 0x190
+
+    if-gt v2, v0, :cond_done
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    sput v2, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_done
+    # --- leer la Escala (0.5 - 2.0) y guardarla en ImageProc.sizeScale ---
+    sget-object v0, Lcom/mod/CarForm;->sizeScaleEdit:Landroid/widget/EditText;
+
+    if-eqz v0, :cond_fin
+
+    invoke-virtual {v0}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Ljava/lang/String;->length()I
+
+    move-result v1
+
+    if-eqz v1, :cond_fin
+
+    invoke-static {v0}, Ljava/lang/Double;->parseDouble(Ljava/lang/String;)D
+
+    move-result-wide v0
+
+    const-wide v2, 0x3fe0000000000000L    # 0.5
+
+    cmpl-double v4, v0, v2
+
+    if-ltz v4, :cond_esclo
+
+    const-wide v2, 0x4000000000000000L    # 2.0
+
+    cmpg-double v4, v0, v2
+
+    if-gtz v4, :cond_eschi
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    goto :cond_fin
+
+    :cond_esclo
+    const-wide v0, 0x3fe0000000000000L    # 0.5
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    goto :cond_fin
+
+    :cond_eschi
+    const-wide v0, 0x4000000000000000L    # 2.0
+
+    sput-wide v0, Lcom/mod/ImageProc;->sizeScale:D
+
+    goto :cond_fin
+
+    :cond_fin
+    return-void
+.end method"""
+s = s[:a] + NEW_APPLY + s[b:]
+write(CF, s)
+print("  OK [cf-applysize-nuevo]")
+
+# ---------------------------------------------------------------- CarForm$7: Personalizado ahora es pos 6
+C7 = os.path.join(BASE, "CarForm$7.smali")
+print("== CarForm$7 ==")
+backup(C7)
+rep_once(C7,
+    "    const/4 p2, 0x5\n\n    if-ne p3, p2, :cond_0",
+    "    const/4 p2, 0x6\n\n    if-ne p3, p2, :cond_0",
+    "c7-pos6")
+
+# SizeCompare ya tiene cmpAct (campo + sput en show()), no se toca.
+print("LISTO. Marca: cond_lienzo_plantilla")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

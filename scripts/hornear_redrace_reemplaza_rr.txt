@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR 05 RED RACE REEMPLAZANDO AL VUHL 05 RR (5 dic).
+El 05 Red Race (creado) pasa a base EN EL MISMO INDICE del Vuhl 05 RR,
+que se borra. El conteo queda en 129 y ningun otro auto cambia de indice.
+Copia las 4 imagenes del Red Race a dec_totalfix/assets/graphics/cars/
+y borra las 4 del RR (con respaldo). Saca al Red Race de cars_extra.bin
+(los otros 4 creados se quedan) y borra sus imagenes del telefono.
+dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (idx 0-111)
+y cierra el juego, para no dejar la seleccion apuntando a un creado
+que cambia de indice.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_redrace_reemplaza_rr.txt
+Luego: copiar el DealerGears.java actualizado (BASE_COUNT 129,
+"05_Red_Race" en BAKED_GENERATED, sin "Vuhl_05_RR") a trabajo/ y correr
+  python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_redrace")
+EXTRA_TMP = "/tmp/cars_extra_hornear_redrace.bin"
+
+RR = "Vuhl_05_RR"
+NUEVO = "05_Red_Race"
+IMGS_NUEVO = [f"{NUEVO}.png", f"{NUEVO}_Detail.png", f"{NUEVO}_Disk.png", f"{NUEVO}_Disk_b.png"]
+IMGS_RR = [f"{RR}.png", f"{RR}_Detail.png", f"{RR}_Disk.png", f"{RR}_Disk_b.png"]
+
+def adb(*args):
+    return subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+def parse_records(d, count_off, start):
+    """Devuelve [(nombre, inicio, fin)] de un cars.bin/cars_extra.bin."""
+    n = struct.unpack_from('<i', d, count_off)[0]
+    regs = []
+    o = start
+    for i in range(n):
+        inicio = o
+        name, _ = utf(d, o)
+        fin = rec_end(d, o)
+        regs.append((name, inicio, fin))
+        o = fin
+    if o != len(d):
+        print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d)}"); sys.exit(1)
+    return n, regs
+
+print("== Hornear 05 Red Race reemplazando a Vuhl 05 RR ==")
+bak = CARSBIN + ".antes_hornear_redrace"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+os.makedirs(RESPALDO, exist_ok=True)
+
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra, regs_extra = parse_records(d_extra, 0, 4)
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados:", [x[0] for x in regs_extra])
+reg_nuevo = next((x for x in regs_extra if x[0] == NUEVO), None)
+if reg_nuevo is None:
+    print(f"ERROR: {NUEVO} no esta en cars_extra.bin"); sys.exit(1)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+
+d_base = open(CARSBIN, "rb").read()
+count_base, regs_base = parse_records(d_base, 8, 12)
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+if count_base != 129:
+    print(f"ERROR: se esperaban 129 autos en base, hay {count_base}"); sys.exit(1)
+idx_rr = next((i for i, x in enumerate(regs_base) if x[0] == RR), None)
+if idx_rr is None:
+    print(f"ERROR: {RR} no esta en cars.bin"); sys.exit(1)
+rr = regs_base[idx_rr]
+print(f"{RR} esta en el indice {idx_rr} (offset {rr[1]}-{rr[2]})")
+
+for img in IMGS_NUEVO:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+for img in IMGS_RR:
+    p = os.path.join(IMGDIR, img)
+    if os.path.exists(p):
+        shutil.copy2(p, os.path.join(RESPALDO, img))
+        os.remove(p)
+        print(f"  Borrada imagen del RR del APK: {img}")
+    else:
+        print(f"  (no estaba en el APK: {img})")
+
+blob_nuevo = d_extra[reg_nuevo[1]:reg_nuevo[2]]
+nuevo = d_base[:rr[1]] + blob_nuevo + d_base[rr[2]:]
+open(CARSBIN, "wb").write(nuevo)
+print(f"REEMPLAZO: cars.bin sigue con {count_base} autos ({len(nuevo)} B); indice {idx_rr} ahora es {NUEVO}")
+
+restantes = [x for x in regs_extra if x[0] != NUEVO]
+nuevo_extra = struct.pack('<i', len(restantes)) + b"".join(d_extra[x[1]:x[2]] for x in restantes)
+open("/tmp/cars_extra_sin_redrace.bin", "wb").write(nuevo_extra)
+r = adb("push", "/tmp/cars_extra_sin_redrace.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo subir cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS_NUEVO:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print(f"Telefono: cars_extra.bin ahora tiene {len(restantes)} creados ({[x[0] for x in restantes]}) y las 4 imagenes del Red Race borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO.")
+print("Ahora: copia el DealerGears.java actualizado (BASE_COUNT 129, 05_Red_Race en BAKED_GENERATED, sin Vuhl_05_RR),")
+print("corre python3 trabajo/instalar_dealergears.txt, luego bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

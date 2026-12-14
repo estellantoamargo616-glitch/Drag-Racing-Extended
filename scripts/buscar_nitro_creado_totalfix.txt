@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Busca un auto CREADO por nombre en /sdcard/addcars/cars_extra.bin (TotalFix, rutas ORIGINALES)
+y muestra su nitro guardado (nitroX, nitroY).
+Uso: python3 buscar_nitro_creado.txt Boxer
+     (sin argumento muestra todos los creados con su nitro)
+"""
+import struct, subprocess, sys, os
+
+def u16(b, o): return struct.unpack_from(">H", b, o)[0]
+def utf(b, o):
+    # El prefijo es un conteo BIG-ENDIAN de BYTES (no de caracteres).
+    n = u16(b, o); o += 2
+    s = b[o:o+n].decode("utf-16-le", "replace"); o += n
+    return s, o
+def i32(b, o): return struct.unpack_from("<i", b, o)[0]
+
+# Bajar SIEMPRE el cars_extra actual del telefono (no usar copia vieja).
+# Si el pull falla, se usa la copia local si existe.
+local = "cars_extra.bin"
+try:
+    r = subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", local],
+                       capture_output=True, text=True)
+    print((r.stdout.strip() or r.stderr.strip()))
+except FileNotFoundError:
+    print("(adb no disponible, usando copia local)")
+if not os.path.exists(local):
+    raise SystemExit("no se pudo bajar /sdcard/addcars/cars_extra.bin")
+
+d = open(local, "rb").read()
+n = struct.unpack_from("<i", d, 0)[0]
+print(f"creados: {n}")
+o = 4
+busca = sys.argv[1].lower() if len(sys.argv) > 1 else ""
+for idx in range(n):
+    name, o = utf(d, o)
+    desc, o = utf(d, o)
+    o += 40  # bloque de 10 ints
+    ng = i32(d, o); o += 4 + ng*4  # marchas
+    m = i32(d, o); o += 4 + m*8    # curva
+    fO = o
+    o += 48  # 12 floats
+    o += 63
+    logo, o = utf(d, o)
+    _, o = utf(d, o)  # vacio
+    _, o = utf(d, o)  # vacio
+    nx, ny = struct.unpack_from("<ii", d, o)
+    o += 20  # nitroX, nitroY + 3 floats
+    _, o = utf(d, o)  # Wheel0
+    _, o = utf(d, o)  # Wheel0
+    o += 8
+    o += 28  # sonido
+    o += 1
+    o += 4
+    if busca in name.lower() or busca in desc.lower():
+        print(f"idx {idx}: {name} | nitro=({nx}, {ny}) | logo={logo}")
+    elif not busca:
+        print(f"idx {idx}: {name} | nitro=({nx}, {ny})")

@@ -1,0 +1,62 @@
+#!/bin/bash
+# Actualizar el respaldo beta 9.0 fix SOLO con el fix del recorrido
+# de la lista de marcas (calcScroll). Nada mas:
+#  - NO toca los datos del telefono (cars_extra.bin,
+#    dealer_gears.txt, sublogos.txt): quedan los del commit
+#    10:19, SIN el Tushek creado despues.
+#  - NO reescribe cambios.txt: solo le agrega la seccion del fix.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/actualizar_respaldo_90fix_calcscroll.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-9.0-fix"
+echo "== Actualizar respaldo beta 9.0 fix (solo calcScroll) =="
+# 0) pre-vuelo: el fix tiene que estar en dec_totalfix
+SMALI="dec_totalfix/smali_classes2/com/creativemobile/engine/view/BrandListView.smali"
+if [ ! -f "$SMALI.antes_calcscroll" ]; then
+  echo "ERROR: no existe $SMALI.antes_calcscroll (respaldo del parche)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+if ! grep -q "add-int/lit8 v0, v0, 0x2" "$SMALI"; then
+  echo "ERROR: no se ve el fix de calcScroll (+2) en BrandListView.smali."
+  echo "No se toca el respaldo. Revisa que el parche este instalado."
+  exit 1
+fi
+echo "Pre-vuelo OK: fix calcScroll presente en dec_totalfix"
+# 1) construir el APK actual (por si no se construyo despues del parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version (sobrescribe el anterior)
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk") B"
+# 3) copiar dec_totalfix completo (sobrescribe el anterior)
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) datos del telefono: SIN TOCAR (quedan los del commit 10:19)
+echo "Datos del telefono: SIN TOCAR (quedan los del commit 10:19, sin el Tushek)"
+# 5) agregar el fix a cambios.txt (sin reescribir lo demas)
+cat >> "$RESPALDO/cambios.txt" <<'EOF'
+
+ACTUALIZACION (7 dic 11:46) - SOLO FIX DEL RECORRIDO DE LA LISTA
+DE MARCAS (calcScroll). Nada mas cambia en este respaldo: los datos
+del telefono quedan los del commit 10:19 (sin el Tushek).
+
+- Bug: al llenarse la cuadricula de marcas (6 columnas), el boton
+  EDITAR AUTO caia solo en la ultima fila y el recorrido maximo
+  no alcanzaba a mostrarlo (faltaban hasta 100 px).
+- Causa: BrandListView.calcScroll contaba solo una casilla extra
+  (+1, el CREAR). Al existir tambien EDITAR, el recorrido quedo
+  corto cuando N%6==2.
+- Fix (instalar_calcscroll_marcas.txt, marca calcscroll_marcas):
+  en calcScroll, add-int/lit8 v0, v0, 0x1 -> 0x2. Respaldo
+  BrandListView.smali.antes_calcscroll. Los botones CREAR y
+  EDITAR siguen siendo casillas normales que saltan solas de
+  linea, no se empatan.
+- Instalado 11:45, build FIRMA_OK 11:46 (APK 52,043,753 B),
+  install Success 864 ms. VERIFICADO EN JUEGO 11:47 por Melissa:
+  "si ya paso abajo, justo eso era".
+EOF
+echo "cambios.txt actualizado"
+echo "RESPALDO BETA 9.0 FIX ACTUALIZADO en $RESPALDO (solo calcScroll)"
+ls -la "$RESPALDO"

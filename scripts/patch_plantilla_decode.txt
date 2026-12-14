@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX decodeStream en CarForm.applySize (2 dic).
+El crash al crear desde el comparador era NoSuchMethodError:
+BitmapFactory NO tiene decodeStream(InputStream, Options) — la sobrecarga
+correcta es decodeStream(InputStream, Rect, Options) (3 args, Rect=null).
+Este parche corrige la llamada ya aplicada en dec_totalfix.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_plantilla_decode.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: CarForm.smali.antes_decode
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes5/com/mod/CarForm.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;" in s:
+    print("Ya corregido (decodeStream con Rect presente). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_decode")
+
+VIEJO = "    invoke-static {v2, v3}, Landroid/graphics/BitmapFactory;->decodeStream(Ljava/io/InputStream;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;"
+NUEVO = """    const/4 v4, 0x0
+
+    invoke-static {v2, v4, v3}, Landroid/graphics/BitmapFactory;->decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;"""
+
+if VIEJO not in s:
+    print("ERROR: no encontré la llamada a decodeStream (ancla). Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(VIEJO, NUEVO, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [CarForm.applySize -> decodeStream(InputStream, null, Options)]")
+print("LISTO. Marca: cond_plantilla_decode")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LEER RACEVIEW HEROE — diagnóstico (2 dic).
+Lee el bloque exacto de RaceView.init donde se carga el héroe fresco
+(getCar + setHeroCar) y donde se copian nitro/final/marchas del setting,
+para parchear ahí las mejoras.
+Imprime el .locals del método init y las líneas 3718-3800.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/leer_raceview_heroe.txt
+"""
+import os, re
+
+RV = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/race/RaceView.smali"
+with open(RV, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+m = re.search(r"\.method public init\(Lcm/graphics/EngineInterface;Lcom/creativemobile/engine/ViewListener;\)V(.*?)\.end method", txt, re.S)
+if not m:
+    # buscar cualquier método init
+    m = re.search(r"\.method[^\n]*\binit\(Lcm/graphics/EngineInterface;Lcom/creativemobile/engine/ViewListener;\)V(.*?)\.end method", txt, re.S)
+if not m:
+    print("ERROR: no se halló init(EngineInterface, ViewListener)")
+    raise SystemExit(1)
+
+cuerpo = m.group(1)
+print("=== .locals de init ===")
+lm = re.search(r"\.locals (\d+)", cuerpo)
+print("locals:", lm.group(1) if lm else "?")
+
+print("\n=== bloque 3718-3800 (héroe fresco + copia del setting) ===")
+# localizar por las líneas .line
+for mm in re.finditer(r"    \.line (371[8-9]|372\d|373\d|374\d|375\d|376\d|377\d|378\d|379\d|3800)\n(.*?)(?=    \.line |\Z)", cuerpo, re.S):
+    print(".line", mm.group(1))
+    print(mm.group(2)[:800])
+    print("-----")

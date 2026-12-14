@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+CREAR WHEELPICKER SCROLL — recrea el WheelPicker mejorado con los botones
+a la izquierda en modo scroll (3 dic).
+Base: WheelPicker_rin_indep.txt (corte de rueda/rin independiente,
+Fijar rin, Importar rin, NitroView, Vista previa).
+Cambio: antes el root era VERTICAL con los botones ABAJO, lo que reducía
+la vista del auto. Ahora el root es HORIZONTAL:
+  - IZQUIERDA: ScrollView (280dp) con todos los controles en vertical
+    (hint, sliders de rin, estado del rin, Fijar/Importar rin,
+    1 Trasera, 2 Delantera, Vista previa, Aceptar, Cancelar).
+    Al ser scroll, se puede seguir añadiendo cosas arriba o abajo
+    sin reducir la vista del auto.
+  - DERECHA: el PickView (vista del auto) con todo el espacio restante.
+La lógica (PickView, NitroView, corte de rin, importar) NO cambia.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/crear_wheelpicker_scroll.txt
+Genera trabajo/WheelPicker.java (listo para compilar con javac+d8 y
+baksmali a smali_classes5, como DealerGears).
+"""
+import os, sys
+
+SRC = "trabajo/WheelPicker_rin_indep.txt"
+DST = "trabajo/WheelPicker.java"
+
+if not os.path.exists(SRC):
+    print("ERROR: no está", SRC, "(baja WheelPicker_rin_indep.txt a trabajo/)"); sys.exit(1)
+with open(SRC, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+# 1) Import de ScrollView
+if "import android.widget.ScrollView;" not in txt:
+    txt = txt.replace(
+        "import android.widget.SeekBar;",
+        "import android.widget.ScrollView;\nimport android.widget.SeekBar;",
+        1)
+    print("OK [import ScrollView]")
+
+# 2) Reemplazar el armado del layout (btns/btns2 + root vertical)
+viejo = """        LinearLayout btns = new LinearLayout(act);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.addView(b1, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btns.addView(b2, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btns.addView(bp, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btns.addView(ba, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btns.addView(bc, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout btns2 = new LinearLayout(act);
+        btns2.setOrientation(LinearLayout.HORIZONTAL);
+        btns2.addView(bFijar, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btns2.addView(bImport, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.addView(hint, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(pv, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(lab, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(sb, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(labF, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(sbF, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(rimLab, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(btns2, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        root.addView(btns, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        dlg.setContentView(root);"""
+
+nuevo = """        // Panel izquierdo con scroll: todos los controles en vertical.
+        // Asi los botones no reducen la vista del auto (que va a la
+        // derecha, con todo el espacio restante). Para añadir algo mas,
+        // solo hay que agregar la vista al panel (arriba o abajo).
+        LinearLayout panel = new LinearLayout(act);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(hint, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(lab, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(sb, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(labF, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(sbF, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(rimLab, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(bFijar, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(bImport, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(b1, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(b2, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(bp, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(ba, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        panel.addView(bc, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0f));
+        ScrollView scroll = new ScrollView(act);
+        scroll.addView(panel, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Root horizontal: panel con scroll a la izquierda, vista del
+        // auto a la derecha con todo el espacio restante.
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(Color.BLACK);
+        root.addView(scroll, lp(dp(act, 280), ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+        root.addView(pv, lp(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        dlg.setContentView(root);"""
+
+if viejo not in txt:
+    print("ERROR: no se halló el bloque del layout (btns/btns2 + root) en", SRC)
+    print("Puede que el archivo sea otra versión. Revisa las líneas del layout.")
+    sys.exit(1)
+txt = txt.replace(viejo, nuevo, 1)
+print("OK [layout: panel izquierdo con scroll + vista del auto a la derecha]")
+
+with open(DST, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("GENERADO:", DST)
+print("Ahora compílalo a smali (javac + d8 + baksmali) e instálalo en")
+print("dec_totalfix/smali_classes5/com/mod/ como WheelPicker.smali y")
+print("WheelPicker$PickView.smali / WheelPicker$NitroView.smali, o usa el")
+print("script de build de WheelPicker si ya existe.")

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER ANCLAJE NITROVIEW — diagnostico de solo lectura (5 dic).
+Muestra el anclaje vivo del NitroView (flameL/flameT/setFlame) en
+dec_totalfix y dice si coincide con el anclaje DEL JUEGO
+(flameL = nitroX - 0.65, flameT = nitroY - 5.5,
+ setFlame = (l + 0.65, t + 5.5)) o con alguno de los parches viejos
+(recal40: -4 / 0; desvio50: +46 / 0; offset: -26.65 / +9.5).
+No toca nada. Uso (desde la raiz del proyecto):
+  python3 trabajo/ver_anclaje_nitroview.txt
+"""
+import os, re, struct, sys, glob
+
+CANDS = glob.glob("dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali")
+if not CANDS:
+    CANDS = glob.glob("dec_totalfix/**/WheelPicker$NitroView.smali", recursive=True)
+if not CANDS:
+    print("ERROR: no se hallo WheelPicker$NitroView.smali"); sys.exit(1)
+P = CANDS[0]
+print("Archivo:", P)
+txt = open(P, "r", encoding="utf-8", errors="replace").read()
+print("Marcas:", [m for m in ("nitroviewbbox", "nitroviewoffset", "anclajecarrera", "recal40", "desvio50") if m in txt] or ["(ninguna)"])
+
+
+def f32(h):
+    return struct.unpack("<f", struct.pack("<I", int(h, 16)))[0]
+
+
+def metodo(txt, nombre):
+    return re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)", txt, re.S)
+
+
+def neto(body):
+    pares = []
+    consts = []
+    for i, ln in enumerate(body.split("\n")):
+        m = re.match(r"^(\s*)(const(?:/high16)?)\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+        if m:
+            consts.append((i, m.group(3), m.group(4)))
+    usado = set()
+    for j, ln in enumerate(body.split("\n")):
+        m = re.match(r"^\s*(sub|add)-float/2addr\s+([vp]\d+),\s+([vp]\d+)\s*$", ln)
+        if not m:
+            continue
+        op, dst, src = m.group(1), m.group(2), m.group(3)
+        cand = [c for c in consts if c[0] < j and c[1] == src and c[0] not in usado]
+        if not cand:
+            continue
+        idx, reg, hexv = cand[-1]
+        pares.append((idx, f32(hexv), op))
+        usado.add(idx)
+    if not pares:
+        return None
+    c = 0.0
+    for _, v, op in pares:
+        c += v if op == "add" else -v
+    return c
+
+
+def const_antes_de_add(body, reg_dst):
+    last = None
+    for ln in body.split("\n"):
+        cm = re.match(r"^\s*const(?:/high16)?\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+        if cm:
+            last = (cm.group(1), cm.group(2))
+        am = re.match(r"^\s*add-float/2addr\s+%s,\s+([vp]\d+)\s*$" % re.escape(reg_dst), ln)
+        if am and last is not None and last[0] == am.group(1):
+            return last
+    return None
+
+
+mL, mT, mS = metodo(txt, "flameL"), metodo(txt, "flameT"), metodo(txt, "setFlame")
+if not mL or not mT or not mS:
+    print("ERROR: no se hallaron flameL/flameT/setFlame"); sys.exit(1)
+cL, cT = neto(mL.group(2)), neto(mT.group(2))
+cx, cy = const_antes_de_add(mS.group(2), "p1"), const_antes_de_add(mS.group(2), "p2")
+ax = f32(cx[1]) if cx else None
+ay = f32(cy[1]) if cy else None
+print("flameL()  = nitroX %+.4g   (carrera: -0.65)" % cL if cL is not None else "flameL: sin constantes")
+print("flameT()  = nitroY %+.4g   (carrera: -5.5)" % cT if cT is not None else "flameT: sin constantes")
+print("setFlame  = (l %+.4g, t %+.4g)   (carrera: +0.65, +5.5)" % (ax, ay) if ax is not None else "setFlame: sin constantes")
+if cL is not None and cT is not None and ax is not None:
+    ok = abs(cL + 0.65) <= 0.01 and abs(cT + 5.5) <= 0.01 and abs(ax - 0.65) <= 0.01 and abs(ay - 5.5) <= 0.01
+    inv = abs(ax + cL) <= 0.01 and abs(ay + cT) <= 0.01
+    print("setFlame es inversa de flameL/flameT:", "SI" if inv else "NO (inconsistente)")
+    if ok:
+        print("RESULTADO: anclaje DE CARRERA. La flama debe caer donde se pone.")
+    else:
+        print("RESULTADO: NO es el anclaje de carrera.")
+        print("  Desvio en X: flameL %+.2f (debe -0.65), setFlame X %+.2f (debe +0.65)" % (cL, ax))
+        print("  Desvio en Y: flameT %+.2f (debe -5.5), setFlame Y %+.2f (debe +5.5)" % (cT, ay))
+        print("  Corre con: python3 trabajo/instalar_nitroview_anclaje_carrera.txt")

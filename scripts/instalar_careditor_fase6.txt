@@ -1,0 +1,1648 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FASE 6 DEL EDITOR: RUEDA F (altura delantera independiente) +
+RUEDAS (tamano de llanta por separado)
+(6 dic; el tamano ya quedo resuelto de una vez por todas).
+
+Base: beta 7.3 fix + simplificacion + Fase 1 v2.2 + Fase 2 +
+Fase 3 + escala garage (revertida) + fantasma + superponer +
+Fase 4 (marca careditor_fase4) + revert escala inicial (marca
+careditor_escala_inicial: AVAIL 0.28, LINEA_Y 368/480) + escala
+comun (marca careditor_escala_comun: la referencia se dibuja
+con la escala del creado, sComun/sFija) + lista de referencia
+(marca careditor_lista_referencia: AVAIL 0.50, lista deslizable
+con los 110 originales, boton NITRO) + flama real + arrastre
+desde la izquierda + lista legible (marca
+careditor_nitro_flama: loadFlame, ARRASTRE_DX 220f,
+AdapterBlanco).
+
+PARTE A - ALTURA DELANTERA INDEPENDIENTE (RUEDA F). Hoy el
+registro pone la misma altura a las dos ruedas (Y1=Y2, d1y=d2y:
+el CarBuilder al crear escribe el mismo valor en ambas). El
+editor deja mover la rueda DELANTERA arriba/abajo independiente
+de la trasera: boton RUEDA F (modo excluyente con NITRO y
+RUEDAS); con 1 dedo se arrastra la rueda delantera en vertical
+(o en cualquier direccion: solo manda el desplazamiento
+vertical). Al GUARDAR, el fx escribe Y2/d2y distintos de Y1/d1y:
+editFy se suma a Y2/d2y EN COORDENADAS DEL LIENZO ORIGINAL,
+antes de la transformacion del auto (como el nitro), asi escala
+con el cuerpo. Clamp +-100 px de lienzo. La rueda trasera no se
+toca. El parche smali al CarBuilder para que al CREAR el registro
+ya use el frontWheelY del WheelPicker NO va aqui: es instalador
+aparte (diseno en trabajo/diseno_fase6_carbuilder_horneados.txt),
+porque el smali vivo no esta en la VM y no se puede verificar
+sin el.
+
+PARTE B - RUEDAS POR SEPARADO (tamano de llanta). El registro
+tiene wheel1Scale/wheel2Scale (los dos floats tras wheel2Name,
+1.0 por defecto en los creados; el Tsuru los trae en 1.0). El
+editor deja agrandar/achicar la rueda delantera y la trasera por
+separado: boton RUEDAS (modo excluyente); se toca una rueda y se
+arrastra en vertical (arriba = mas grande, factor 1-dy/300,
+clamp 0.5-2.0). Al GUARDAR, las escalas se multiplican por los
+factores de la vista (wheel1Scale*editScaleR,
+wheel2Scale*editScaleF). NO se re-cortan los discos en v1:
+escalan solos con el scaleIndex, como en la Fase 4 (limitacion
+documentada: si el disco se ve chico/grande respecto a la
+llanta, es porque el disco es de 43 px fijo). El tamano de la
+llanta se muestra con un circulo amarillo punteado alrededor del
+disco (el disco verde de 21.5 px no cambia). La llanta se centra
+en el disco: X1/Y1/X2/Y2 y d1/d2 NO se mueven al cambiar el
+tamano de la llanta.
+
+PARTE C - HORNEADOS EDITABLES. NO se construye aqui (diseno +
+riesgos en trabajo/diseno_fase6_carbuilder_horneados.txt): el
+PNG se puede sobrescribir por /sdcard/addcars/assets/ (AddAssets
+da prioridad a /sdcard/addcars/), pero el fx de un horneado vive
+en cars.bin (APK, solo lectura) y una entrada duplicada en
+cars_extra.bin es de efecto no verificado y riesgoso.
+
+NO se tocan: AVAIL (0.50), sComun, la calibracion de tamano, la
+lista, el modo NITRO, GUARDAR/RESTAURAR/VOLVER (salvo el texto
+de los botones de modo al recargar/restaurar), BrandListView,
+CarForm, CarCreator, CarBuilder, SizeCompare, WheelPicker/
+NitroView, DealerGears, ImageProc, CarImages, cars.bin,
+precios, curvas, guardado, logos ni sonidos.
+
+Las clases internas pasan de 11 a 13 (CarEditor, $1-$9, $Datos,
+CarEditor$AdapterBlanco, CarEditorView): $8 = RUEDA F y $9 =
+RUEDAS (listeners de los botones nuevos, DESPUES del de la
+lista, para no renumerar las $1-$7).
+
+Idempotente: si ya esta aplicado, lo dice y no hace nada (no
+recompila ni reinstala). Si las anclas no cuadran, aborta
+limpio sin cambiar nada. Respaldos .antes_fase6 (no se
+sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_careditor_fase6.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego:
+  - EDITAR AUTO -> lista de creados -> elegir Tsuru_GSR_2000.
+  - Boton RUEDA F (RUEDA F: ON): arrastrar la rueda delantera
+    arriba/abajo con 1 dedo; la rueda delantera se mueve y la
+    trasera NO. La lectura viva muestra "RUEDA F" y "altF +Npx".
+    GUARDAR: el fx queda con Y2 != Y1 (verificar en carrera: la
+    rueda delantera queda mas alta/baja que la trasera).
+  - Boton RUEDAS (RUEDAS: ON): tocar una rueda y arrastrar
+    arriba/abajo; SOLO esa rueda cambia de tamano (circulo
+    amarillo punteado) y la otra NO. La lectura viva muestra
+    "RUEDAS" y "llanta T x1.00 F x1.20". GUARDAR: wheel1Scale y
+    wheel2Scale quedan distintos (verificar en carrera).
+  - NITRO, pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER siguen
+    igual; la calibracion no cambio; un segundo GUARDAR dice
+    "Sin cambios".
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_fase6"
+BAK = ".antes_fase6"
+
+# Base esperada: flama real (AVAIL 0.50, LINEA_Y 368/480,
+# sComun/sFija en la vista, modo nitro, lista, AdapterBlanco).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.50f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 13 clases (antes 11): + CarEditor$8 (RUEDA F) y
+# CarEditor$9 (RUEDAS).
+ESPERADAS_13 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali", "CarEditor$8.smali",
+    "CarEditor$9.smali",
+    "CarEditor$Datos.smali", "CarEditor$AdapterBlanco.smali",
+    "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  AVISO: no se hallo el texto de %s; el codigo si "
+              "se cambia" % que)
+        return texto
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    return texto.replace(viejo, nuevo)
+
+# ============================================ CarEditorView.java
+# Pares (viejo, nuevo, descripcion) de la vista, generados del
+# diff exacto entre la version flama y la Fase 6 (ver
+# generar_instalador.py). Los usan aplicar_vista() y el
+# pre-vuelo.
+VISTA_01_VIEJO = """ * flama. La lista tenia las letras grises sobre fondo negro
+ * (ahora blancas, ver CarEditor.AdapterBlanco).
+ *
+ * Java 8, sin lambdas. Sin clases internas.
+ */
+public class CarEditorView extends View {"""
+VISTA_01_NUEVO = """ * flama. La lista tenia las letras grises sobre fondo negro
+ * (ahora blancas, ver CarEditor.AdapterBlanco).
+ *
+ * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS). RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original, como el nitro: se suma a Y2/d2y antes de la
+ * transformacion, asi escala con el cuerpo). RUEDAS: tocar una
+ * llanta y arrastrar vertical cambia SU tamano (editScaleR/F,
+ * multiplicadores de wheel1Scale/wheel2Scale del registro; los
+ * discos de 43 px NO se re-cortan). El tamano de la llanta se
+ * muestra con un circulo amarillo punteado alrededor del disco.
+ * GUARDAR escribe Y2/d2y distintos de Y1/d1y y las escalas.
+ *
+ * Java 8, sin lambdas. Sin clases internas.
+ */
+public class CarEditorView extends View {"""
+VISTA_01_DESC = "* FASE 6 (6 dic): RUEDA F (altura delantera independiente) y"
+
+VISTA_02_VIEJO = """    final Paint paintFantasma;
+    final Paint paintGuia;
+    final Paint paintFlama; // dibuja la flama con filtro
+    final float dens;
+
+    // Estado vivo de la edicion (coordenadas del LIENZO)."""
+VISTA_02_NUEVO = """    final Paint paintFantasma;
+    final Paint paintGuia;
+    final Paint paintFlama; // dibuja la flama con filtro
+    final Paint paintLlanta; // FASE 6: circulo de la llanta
+    final float dens;
+
+    // Estado vivo de la edicion (coordenadas del LIENZO)."""
+VISTA_02_DESC = "final Paint paintLlanta; // FASE 6: circulo de la llanta"
+
+VISTA_03_VIEJO = """    int nitroX, nitroY;
+    boolean nitroMovido = false;
+
+    public CarEditorView(Context ctx, CarEditor.Datos datos) {
+        super(ctx);
+        d = datos;
+        flame = loadFlame(ctx);
+        nitroX = datos.nitroX;
+        nitroY = datos.nitroY;
+        dens = ctx.getResources().getDisplayMetrics().density;
+        paint = new Paint();
+        paint.setAntiAlias(true);"""
+VISTA_03_NUEVO = """    int nitroX, nitroY;
+    boolean nitroMovido = false;
+
+    // FASE 6 - ALTURA DELANTERA (RUEDA F) y TAMANO DE RUEDA
+    // (RUEDAS). Los tres modos (NITRO, RUEDA F, RUEDAS) son
+    // excluyentes: activar uno apaga los otros dos.
+    // editFy: desplazamiento vertical de la rueda DELANTERA, en
+    // coordenadas del LIENZO ORIGINAL (como el nitro: se suma a
+    // Y2/d2y ANTES de la transformacion del auto, asi escala con
+    // el cuerpo). Al guardar, Y2 y d2y quedan distintos de Y1/d1y
+    // (el registro ya no pone la misma altura a las dos ruedas).
+    // editScaleR/editScaleF: multiplicadores del tamano de la
+    // llanta trasera/delantera (1.0 = como esta); al guardar se
+    // multiplican por wheel1Scale/wheel2Scale del registro (los
+    // dos floats tras wheel2Name, 1.0 por defecto). Los discos
+    // (_Disk.png, 43 px) NO se re-cortan: escalan solos con el
+    // scaleIndex, como en la Fase 4.
+    boolean modoRuedaF = false;
+    float editFy = 0f;
+    boolean ruedaFMovido = false;
+    boolean modoRuedas = false;
+    float editScaleR = 1f, editScaleF = 1f;
+    boolean ruedasMovido = false;
+    // Radio de la llanta en el lienzo (para dibujar su circulo y
+    // para el hit-test del modo RUEDAS): promedio de
+    // (centroDisco - esquinaNeumatico) en X e Y. Se calcula en el
+    // constructor desde el registro (d.x1/d.y1/d.d1x/d.d1y...).
+    float tireR_R = 0f, tireR_F = 0f;
+    // Rueda que se esta redimensionando en modo RUEDAS
+    // (0=ninguna, 1=trasera, 2=delantera). Se decide en
+    // ACTION_DOWN por hit-test sobre el circulo de la llanta.
+    int ruedaActiva = 0;
+    // Centros y radios EN PANTALLA de las llantas (los calcula
+    // onDraw y los usa onTouchEvent para el hit-test).
+    float fRcx, fRcy, fRr, fFcx, fFcy, fFr;
+
+    public CarEditorView(Context ctx, CarEditor.Datos datos) {
+        super(ctx);
+        d = datos;
+        flame = loadFlame(ctx);
+        nitroX = datos.nitroX;
+        nitroY = datos.nitroY;
+        // FASE 6: radio de cada llanta en el lienzo (para dibujar
+        // su circulo y el hit-test del modo RUEDAS): promedio de
+        // (centroDisco - esquinaNeumatico) en X e Y. Si el registro
+        // no trae fx, queda el radio del disco (21.5).
+        if (datos.hasFx) {
+            tireR_R = (((datos.d1x + DISCO_RADIO) - datos.x1)
+                    + ((datos.d1y + DISCO_RADIO) - datos.y1)) / 2f;
+            tireR_F = (((datos.d2x + DISCO_RADIO) - datos.x2)
+                    + ((datos.d2y + DISCO_RADIO) - datos.y2)) / 2f;
+            if (tireR_R <= 0f) tireR_R = DISCO_RADIO;
+            if (tireR_F <= 0f) tireR_F = DISCO_RADIO;
+        } else {
+            tireR_R = DISCO_RADIO;
+            tireR_F = DISCO_RADIO;
+        }
+        dens = ctx.getResources().getDisplayMetrics().density;
+        paint = new Paint();
+        paint.setAntiAlias(true);"""
+VISTA_03_DESC = "// FASE 6 - ALTURA DELANTERA (RUEDA F) y TAMANO DE RUEDA"
+
+VISTA_04_VIEJO = """        paintGuia.setStrokeWidth(2f);
+        paintGuia.setPathEffect(
+                new DashPathEffect(new float[]{10f, 12f}, 0f));
+    }
+
+    static float clamp(float v, float lo, float hi) {"""
+VISTA_04_NUEVO = """        paintGuia.setStrokeWidth(2f);
+        paintGuia.setPathEffect(
+                new DashPathEffect(new float[]{10f, 12f}, 0f));
+        // FASE 6: circulo de la llanta (amarillo tenue, punteado):
+        // muestra el tamano de la llanta, que es lo que cambia
+        // wheel1Scale/wheel2Scale. El disco (verde, 21.5) no
+        // cambia de tamano al cambiar la llanta.
+        paintLlanta = new Paint();
+        paintLlanta.setAntiAlias(true);
+        paintLlanta.setStyle(Paint.Style.STROKE);
+        paintLlanta.setColor(Color.YELLOW);
+        paintLlanta.setAlpha(160);
+        paintLlanta.setStrokeWidth(2f);
+        paintLlanta.setPathEffect(
+                new DashPathEffect(new float[]{8f, 8f}, 0f));
+    }
+
+    static float clamp(float v, float lo, float hi) {"""
+VISTA_04_DESC = "// FASE 6: circulo de la llanta (amarillo tenue, punteado):"
+
+VISTA_05_VIEJO = """    CarEditor.Datos getDatos() { return d; }
+
+    // MODO NITRO: getters/setters para CarEditor (el boton NITRO)
+    // y para GUARDAR (la posicion movida).
+    void setModoNitro(boolean b) { modoNitro = b; invalidate(); }
+    boolean isModoNitro() { return modoNitro; }
+    int getNitroX() { return nitroX; }
+    int getNitroY() { return nitroY; }
+    boolean isNitroMovido() { return nitroMovido; }
+    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }"""
+VISTA_05_NUEVO = """    CarEditor.Datos getDatos() { return d; }
+
+    // MODO NITRO: getters/setters para CarEditor (el boton NITRO)
+    // y para GUARDAR (la posicion movida). Los tres modos son
+    // excluyentes: activar uno apaga los otros dos (FASE 6).
+    void setModoNitro(boolean b) {
+        modoNitro = b;
+        if (b) { modoRuedaF = false; modoRuedas = false; }
+        invalidate();
+    }
+    boolean isModoNitro() { return modoNitro; }
+    int getNitroX() { return nitroX; }
+    int getNitroY() { return nitroY; }
+    boolean isNitroMovido() { return nitroMovido; }
+
+    // FASE 6: getters/setters para CarEditor (botones RUEDA F y
+    // RUEDAS) y para GUARDAR.
+    void setModoRuedaF(boolean b) {
+        modoRuedaF = b;
+        if (b) { modoNitro = false; modoRuedas = false; }
+        invalidate();
+    }
+    boolean isModoRuedaF() { return modoRuedaF; }
+    float getEditFy() { return editFy; }
+    boolean isRuedaFMovido() { return ruedaFMovido; }
+    void setModoRuedas(boolean b) {
+        modoRuedas = b;
+        if (b) { modoNitro = false; modoRuedaF = false; }
+        ruedaActiva = 0;
+        invalidate();
+    }
+    boolean isModoRuedas() { return modoRuedas; }
+    float getEditScaleR() { return editScaleR; }
+    float getEditScaleF() { return editScaleF; }
+    boolean isRuedasMovido() { return ruedasMovido; }
+    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }"""
+VISTA_05_DESC = "// y para GUARDAR (la posicion movida)."
+
+VISTA_06_VIEJO = """    // RESTAURAR (Fase 4): vuelve la vista a los valores con los
+    // que se abrio (editS=1, tx=ty=0). Solo en pantalla, no toca
+    // el disco. VOLVER tambien descarta, pero cerrando el editor.
+    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        nitroX = d.nitroX; nitroY = d.nitroY;
+        nitroMovido = false; modoNitro = false;
+        invalidate();
+    }
+"""
+VISTA_06_NUEVO = """    // RESTAURAR (Fase 4): vuelve la vista a los valores con los
+    // que se abrio (editS=1, tx=ty=0). Solo en pantalla, no toca
+    // el disco. VOLVER tambien descarta, pero cerrando el editor.
+    // FASE 6: tambien resetea la altura delantera, los tamanos de
+    // rueda y los tres modos.
+    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        nitroX = d.nitroX; nitroY = d.nitroY;
+        nitroMovido = false; modoNitro = false;
+        editFy = 0f; ruedaFMovido = false; modoRuedaF = false;
+        editScaleR = 1f; editScaleF = 1f;
+        ruedasMovido = false; modoRuedas = false; ruedaActiva = 0;
+        invalidate();
+    }
+"""
+VISTA_06_DESC = "// FASE 6: tambien resetea la altura delantera, los tamanos de"
+
+VISTA_07_VIEJO = """                    // sigue escalando el auto en los dos modos.
+                    moverNitroA(x, y);
+                    dragging = false;
+                } else {
+                    dragging = dentroBbox(x, y);
+                }"""
+VISTA_07_NUEVO = """                    // sigue escalando el auto en los dos modos.
+                    moverNitroA(x, y);
+                    dragging = false;
+                } else if (modoRuedaF) {
+                    // FASE 6, RUEDA F: cualquier arrastre vertical
+                    // mueve la rueda DELANTERA arriba/abajo (el
+                    // modo ya dice que se esta editando la altura;
+                    // no hace falta acertar al circulo). El auto
+                    // NO se mueve.
+                    dragging = true;
+                } else if (modoRuedas) {
+                    // FASE 6, RUEDAS: hit-test sobre el circulo
+                    // de cada llanta (centros y radios en
+                    // pantalla que calculo onDraw). La rueda
+                    // agarrada es la que se redimensiona; si no
+                    // se agarro ninguna, no pasa nada.
+                    float m = HIT_MARGEN_DP * dens;
+                    if (dist(x, y, fFcx, fFcy) <= fFr + m) {
+                        ruedaActiva = 2;
+                        dragging = true;
+                    } else if (dist(x, y, fRcx, fRcy) <= fRr + m) {
+                        ruedaActiva = 1;
+                        dragging = true;
+                    } else {
+                        ruedaActiva = 0;
+                        dragging = false;
+                    }
+                } else {
+                    dragging = dentroBbox(x, y);
+                }"""
+VISTA_07_DESC = "} else if (modoRuedaF) {"
+
+VISTA_08_VIEJO = """            case MotionEvent.ACTION_MOVE:
+                if (modoNitro) {
+                    moverNitroA(x, y);
+                } else if (dragging) {
+                    // Desplazamiento de pantalla -> lienzo.
+                    editTx += (x - lastX) / baseS;"""
+VISTA_08_NUEVO = """            case MotionEvent.ACTION_MOVE:
+                if (modoNitro) {
+                    moverNitroA(x, y);
+                } else if (modoRuedaF && dragging) {
+                    // FASE 6, RUEDA F: solo VERTICAL. El delta de
+                    // pantalla pasa a coordenadas del lienzo
+                    // ORIGINAL (dividido por baseS*editS, como el
+                    // arrastre del auto): la altura escala con el
+                    // cuerpo al guardar. Arriba = rueda mas
+                    // arriba (editFy negativo = mas arriba en el
+                    // lienzo). Clamp +-100 px de lienzo.
+                    editFy = clamp(editFy
+                            + (y - lastY) / (baseS * editS),
+                            -100f, 100f);
+                    if (Math.abs(editFy) > 0.5f) ruedaFMovido = true;
+                    lastX = x; lastY = y;
+                    invalidate();
+                } else if (modoRuedas && dragging
+                        && ruedaActiva > 0) {
+                    // FASE 6, RUEDAS: solo VERTICAL. Arriba =
+                    // mas grande, abajo = mas chica (factor por
+                    // cada 300 px de arrastre). La escala es un
+                    // multiplicador de wheel1Scale/wheel2Scale.
+                    float f = 1f - (y - lastY) / 300f;
+                    if (ruedaActiva == 1) {
+                        editScaleR = clamp(editScaleR * f,
+                                0.5f, 2.0f);
+                    } else {
+                        editScaleF = clamp(editScaleF * f,
+                                0.5f, 2.0f);
+                    }
+                    if (Math.abs(editScaleR - 1f) > 0.001f
+                            || Math.abs(editScaleF - 1f) > 0.001f) {
+                        ruedasMovido = true;
+                    }
+                    lastX = x; lastY = y;
+                    invalidate();
+                } else if (dragging) {
+                    // Desplazamiento de pantalla -> lienzo.
+                    editTx += (x - lastX) / baseS;"""
+VISTA_08_DESC = "} else if (modoRuedaF && dragging) {"
+
+VISTA_09_VIEJO = """            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                dragging = false;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    // Rectangulo del fondo en pantalla: el mayor 5:3 centrado en la"""
+VISTA_09_NUEVO = """            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                dragging = false;
+                ruedaActiva = 0;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    // Distancia entre dos puntos (para el hit-test de RUEDAS).
+    static float dist(float x1, float y1, float x2, float y2) {
+        float dx = x1 - x2, dy = y1 - y2;
+        return (float) Math.sqrt(dx * dx + dy * dy);
+    }
+
+    // Rectangulo del fondo en pantalla: el mayor 5:3 centrado en la"""
+VISTA_09_DESC = "ruedaActiva = 0;"
+
+VISTA_10_VIEJO = """            // Ruedas (del registro) y nitro, con la edicion.
+            if (d.hasFx) {
+                float r = DISCO_RADIO * es;
+                rueda(c,
+                        eLeft + (d.d1x + DISCO_RADIO) * es,
+                        eTop + (d.d1y + DISCO_RADIO) * es, r,
+                        eLeft + d.x1 * es, eTop + d.y1 * es, "R");
+                rueda(c,
+                        eLeft + (d.d2x + DISCO_RADIO) * es,
+                        eTop + (d.d2y + DISCO_RADIO) * es, r,
+                        eLeft + d.x2 * es, eTop + d.y2 * es, "F");
+            }
+            if (d.hasNitro) {
+                // La flama usa nitroX/nitroY (movibles en modo"""
+VISTA_10_NUEVO = """            // Ruedas (del registro) y nitro, con la edicion.
+            if (d.hasFx) {
+                float r = DISCO_RADIO * es;
+                // Trasera (sin cambios).
+                float rCx = eLeft + (d.d1x + DISCO_RADIO) * es;
+                float rCy = eTop + (d.d1y + DISCO_RADIO) * es;
+                // Delantera (FASE 6): con la altura independiente
+                // editFy (en coordenadas del lienzo original, asi
+                // que pasa por la transformacion del auto como
+                // todo lo demas: (d2y + 21.5 + editFy) * es).
+                float fCx = eLeft + (d.d2x + DISCO_RADIO) * es;
+                float fCy = eTop
+                        + (d.d2y + DISCO_RADIO + editFy) * es;
+                // Centros y radios EN PANTALLA de las llantas
+                // (para el hit-test del modo RUEDAS): el radio de
+                // la llanta es tireR * escalaDeRueda * es.
+                fRcx = rCx; fRcy = rCy;
+                fRr = tireR_R * editScaleR * es;
+                fFcx = fCx; fFcy = fCy;
+                fFr = tireR_F * editScaleF * es;
+                // Circulos de las llantas (FASE 6): se dibujan
+                // cuando se esta editando el tamano (modo RUEDAS)
+                // o cuando alguna escala cambio (para que el cambio
+                // se vea). El disco verde (21.5) NO cambia: es el
+                // rin, y el tamano de la llanta es otra cosa.
+                if (modoRuedas || ruedasMovido) {
+                    c.drawCircle(rCx, rCy, fRr, paintLlanta);
+                    c.drawCircle(fCx, fCy, fFr, paintLlanta);
+                }
+                rueda(c, rCx, rCy, r,
+                        eLeft + d.x1 * es, eTop + d.y1 * es, "R");
+                rueda(c, fCx, fCy, r,
+                        eLeft + d.x2 * es,
+                        eTop + (d.y2 + editFy) * es, "F");
+            }
+            if (d.hasNitro) {
+                // La flama usa nitroX/nitroY (movibles en modo"""
+VISTA_10_DESC = "rueda(c,"
+
+VISTA_11_VIEJO = """                + Math.round((d.bboxR - d.bboxL) * editS) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS)
+                + (modoNitro ? "   NITRO " + nitroX + "," + nitroY
+                        : "");
+        c.drawText(vivo, fr.left + 12f,
+                fr.bottom - 12f - txt - 6f, paintTxt);
+"""
+VISTA_11_NUEVO = """                + Math.round((d.bboxR - d.bboxL) * editS) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS)
+                + (modoNitro ? "   NITRO " + nitroX + "," + nitroY
+                        : "")
+                + (modoRuedaF ? "   RUEDA F"
+                        : "")
+                + (ruedaFMovido ? "   altF "
+                        + sgn(Math.round(editFy)) + "px" : "")
+                + (modoRuedas ? "   RUEDAS" : "")
+                + (ruedasMovido ? "   llanta T x" + fmt2(editScaleR)
+                        + " F x" + fmt2(editScaleF) : "");
+        c.drawText(vivo, fr.left + 12f,
+                fr.bottom - 12f - txt - 6f, paintTxt);
+"""
+VISTA_11_DESC = ": \"\");"
+
+PARES_VISTA = (
+    (VISTA_01_VIEJO, VISTA_01_NUEVO, VISTA_01_DESC),
+    (VISTA_02_VIEJO, VISTA_02_NUEVO, VISTA_02_DESC),
+    (VISTA_03_VIEJO, VISTA_03_NUEVO, VISTA_03_DESC),
+    (VISTA_04_VIEJO, VISTA_04_NUEVO, VISTA_04_DESC),
+    (VISTA_05_VIEJO, VISTA_05_NUEVO, VISTA_05_DESC),
+    (VISTA_06_VIEJO, VISTA_06_NUEVO, VISTA_06_DESC),
+    (VISTA_07_VIEJO, VISTA_07_NUEVO, VISTA_07_DESC),
+    (VISTA_08_VIEJO, VISTA_08_NUEVO, VISTA_08_DESC),
+    (VISTA_09_VIEJO, VISTA_09_NUEVO, VISTA_09_DESC),
+    (VISTA_10_VIEJO, VISTA_10_NUEVO, VISTA_10_DESC),
+    (VISTA_11_VIEJO, VISTA_11_NUEVO, VISTA_11_DESC),
+)
+
+
+def aplicar_vista():
+    """Aplica los cambios en trabajo/CarEditorView.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Fase 6 en trabajo/CarEditorView.java ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    src = read(JAVA_VIEW)
+    # Idempotencia PRIMERO (antes que la sanidad de base).
+    if "editFy" in src and "setModoRuedaF" in src \
+            and "setModoRuedas" in src and "paintLlanta" in src:
+        print("  editFy + setModoRuedaF + setModoRuedas + paintLlanta")
+        print("  ya estan en CarEditorView.java: YA esta aplicado.")
+        print("  (no se hace nada)")
+        return False
+    # Sanidad: vista de la flama (AVAIL 0.50, modo nitro).
+    for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                 "float sComun = 0f;", "float sFija",
+                 "moverNitroA", "modoNitro", "loadFlame",
+                 "ARRASTRE_DX", "paintFlama"):
+        if need not in src:
+            fail("CarEditorView.java no trae %s (no es el de la "
+                 "flama?)" % need)
+    for viejo, nuevo, que in PARES_VISTA:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla vista %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de vista %s ya esta (parche a "
+                 "medias? restaura desde .antes_fase6)"
+                 % que)
+    for viejo, nuevo, que in PARES_VISTA:
+        src = src.replace(viejo, nuevo)
+    for viejo, nuevo, que in PARES_VISTA:
+        if nuevo not in src:
+            fail("verificacion vista: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        # Si el nuevo CONTIENE al viejo (insercion pura), el viejo
+        # debe aparecer exactamente 1 vez (dentro del nuevo); si
+        # no lo contiene, debe haber desaparecido (0 veces).
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion vista: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion vista: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    backup(JAVA_VIEW, BAK)
+    write(JAVA_VIEW, src)
+    print("  OK [RUEDA F: editFy + circulo F (arrastre inline)]")
+    print("  OK [RUEDAS: editScaleR/F + paintLlanta + hit-test]")
+    print("  OK [modos excluyentes NITRO/RUEDA F/RUEDAS]")
+    print("  (trabajo/CarEditorView.java actualizado; respaldo %s)"
+          % (JAVA_VIEW + BAK))
+    return True
+
+# ============================================ CarEditor.java
+# Pares (viejo, nuevo, descripcion) del editor, generados del
+# diff exacto entre la version flama y la Fase 6.
+EDITOR_01_VIEJO = """ * y en modo NITRO la base sigue a (dedoX + 220, dedoY). Lo que
+ * se guarda sigue siendo la posicion de la flama.
+ *
+ * Java 8, sin lambdas: solo clases internas anonimas.
+ */
+public class CarEditor {"""
+EDITOR_01_NUEVO = """ * y en modo NITRO la base sigue a (dedoX + 220, dedoY). Lo que
+ * se guarda sigue siendo la posicion de la flama.
+ *
+ * FASE 6 (6 dic): RUEDA F (altura delantera independiente) y
+ * RUEDAS (tamano de llanta por separado). Tres modos excluyentes
+ * (NITRO, RUEDA F, RUEDAS) en la barra: GUARDAR/RESTAURAR/NITRO/
+ * RUEDA F/RUEDAS/VOLVER. RUEDA F: arrastrar vertical mueve la
+ * rueda DELANTERA arriba/abajo (editFy, en coordenadas del lienzo
+ * original); al guardar, Y2/d2y quedan distintos de Y1/d1y (el
+ * registro ya no pone la misma altura a las dos ruedas). RUEDAS:
+ * tocar una rueda y arrastrar vertical cambia SU tamano
+ * (editScaleR/F, multiplicadores de wheel1Scale/wheel2Scale, los
+ * dos floats tras wheel2Name; los discos de 43 px NO se re-cortan).
+ * El parche al CarBuilder para que al CREAR el registro ya use el
+ * frontWheelY del WheelPicker NO va aqui: es instalador aparte
+ * (diseno en diseno_fase6_carbuilder_horneados.txt), porque el
+ * smali vivo no esta en la VM. Los horneados tampoco se editan
+ * todavia (mismo documento: diseno + riesgos).
+ *
+ * Java 8, sin lambdas: solo clases internas anonimas.
+ */
+public class CarEditor {"""
+EDITOR_01_DESC = "* FASE 6 (6 dic): RUEDA F (altura delantera independiente) y"
+
+EDITOR_02_VIEJO = """        int refBboxL, refBboxT, refBboxR, refBboxB;
+        float x1, y1, x2, y2;           // esquinas de neumatico
+        float d1x, d1y, d2x, d2y;       // esquinas de disco
+        int nitroX, nitroY;
+        boolean hasFx, hasNitro, hasRef, hasFondo;
+        String aviso; // lo que falto cargar (null si todo bien)"""
+EDITOR_02_NUEVO = """        int refBboxL, refBboxT, refBboxR, refBboxB;
+        float x1, y1, x2, y2;           // esquinas de neumatico
+        float d1x, d1y, d2x, d2y;       // esquinas de disco
+        // FASE 6: escalas de llanta del registro (trasera/delantera,
+        // 1.0 por defecto): wheel1Scale/wheel2Scale, los dos floats
+        // tras wheel2Name. Al guardar se multiplican por
+        // editScaleR/editScaleF de la vista.
+        float wheel1Scale, wheel2Scale;
+        int nitroX, nitroY;
+        boolean hasFx, hasNitro, hasRef, hasFondo;
+        String aviso; // lo que falto cargar (null si todo bien)"""
+EDITOR_02_DESC = "// FASE 6: escalas de llanta del registro (trasera/delantera,"
+
+EDITOR_03_VIEJO = """                ViewGroup.LayoutParams.MATCH_PARENT, 28f));
+        root.addView(fila, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Barra inferior (Fase 4 + lista/nitro): GUARDAR escribe
+        // PNG + fx y recarga la vista desde disco; RESTAURAR
+        // vuelve la vista a los valores con los que se abrio (solo
+        // en pantalla); NITRO activa el modo mover-nitro
+        // (arrastrar mueve la flama, no el auto); VOLVER cierra
+        // sin guardar. Al guardar, la vista se recrea en la fila
+        // (indice 0, con los mismos params 72%).
+        LinearLayout barra = new LinearLayout(act);"""
+EDITOR_03_NUEVO = """                ViewGroup.LayoutParams.MATCH_PARENT, 28f));
+        root.addView(fila, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        // Barra inferior (Fase 4 + lista/nitro + Fase 6): GUARDAR
+        // escribe PNG + fx y recarga la vista desde disco;
+        // RESTAURAR vuelve la vista a los valores con los que se
+        // abrio (solo en pantalla); NITRO activa el modo
+        // mover-nitro (arrastrar mueve la flama, no el auto);
+        // RUEDA F activa el modo altura delantera (arrastrar
+        // vertical mueve la rueda delantera arriba/abajo);
+        // RUEDAS activa el modo tamano de llanta (tocar una rueda
+        // y arrastrar vertical cambia SU tamano); VOLVER cierra
+        // sin guardar. Al guardar, la vista se recrea en la fila
+        // (indice 0, con los mismos params 72%).
+        LinearLayout barra = new LinearLayout(act);"""
+EDITOR_03_DESC = "// Barra inferior (Fase 4 + lista/nitro): GUARDAR escribe"
+
+EDITOR_04_VIEJO = """        // el texto al recargar la vista tras guardar.
+        final Button nitroB = new Button(act);
+        nitroB.setText("NITRO");
+        Button guardarB = new Button(act);
+        guardarB.setText("GUARDAR");
+        guardarB.setOnClickListener(new View.OnClickListener() {"""
+EDITOR_04_NUEVO = """        // el texto al recargar la vista tras guardar.
+        final Button nitroB = new Button(act);
+        nitroB.setText("NITRO");
+        // FASE 6: los botones de modo se declaran aqui (para el
+        // orden de la barra) pero sus listeners se ponen DESPUES
+        // del listener de la lista, para no renumerar las clases
+        // internas existentes (GUARDAR $3, RESTAURAR $4, VOLVER
+        // $5, NITRO $6, lista $7; RUEDA F $8, RUEDAS $9).
+        final Button ruedaFB = new Button(act);
+        ruedaFB.setText("RUEDA F");
+        final Button ruedasB = new Button(act);
+        ruedasB.setText("RUEDAS");
+        Button guardarB = new Button(act);
+        guardarB.setText("GUARDAR");
+        guardarB.setOnClickListener(new View.OnClickListener() {"""
+EDITOR_04_DESC = "// FASE 6: los botones de modo se declaran aqui (para el"
+
+EDITOR_05_VIEJO = '''                            fila.removeView(vista[0]);
+                            fila.addView(nv, 0, paramsVista);
+                            vista[0] = nv;
+                            nitroB.setText("NITRO");
+                        } else {
+                            toast(act, "Guardado, pero no se pudo "
+                                    + "recargar la vista: vuelve a "'''
+EDITOR_05_NUEVO = '''                            fila.removeView(vista[0]);
+                            fila.addView(nv, 0, paramsVista);
+                            vista[0] = nv;
+                            // La vista nueva trae los tres modos
+                            // apagados: los tres botones vuelven a
+                            // su texto de reposo (FASE 6).
+                            nitroB.setText("NITRO");
+                            ruedaFB.setText("RUEDA F");
+                            ruedasB.setText("RUEDAS");
+                        } else {
+                            toast(act, "Guardado, pero no se pudo "
+                                    + "recargar la vista: vuelve a "'''
+EDITOR_05_DESC = "// La vista nueva trae los tres modos"
+
+EDITOR_06_VIEJO = """        restaurarB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                vista[0].restaurar();
+                nitroB.setText("NITRO");
+            }
+        });
+        Button volver = new Button(act);"""
+EDITOR_06_NUEVO = """        restaurarB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                vista[0].restaurar();
+                // restaurar() apaga los tres modos en la vista:
+                // los tres botones vuelven a su texto de reposo.
+                nitroB.setText("NITRO");
+                ruedaFB.setText("RUEDA F");
+                ruedasB.setText("RUEDAS");
+            }
+        });
+        Button volver = new Button(act);"""
+EDITOR_06_DESC = "// restaurar() apaga los tres modos en la vista:"
+
+EDITOR_07_VIEJO = '''                boolean on = !vista[0].isModoNitro();
+                vista[0].setModoNitro(on);
+                nitroB.setText(on ? "NITRO: ON" : "NITRO");
+                toast(act, on
+                        ? "Mover nitro: arrastra con 1 dedo (la "
+                        + "flama queda a la derecha del dedo)"'''
+EDITOR_07_NUEVO = '''                boolean on = !vista[0].isModoNitro();
+                vista[0].setModoNitro(on);
+                nitroB.setText(on ? "NITRO: ON" : "NITRO");
+                // Los modos son excluyentes: al encender NITRO,
+                // los otros dos botones vuelven a su texto de
+                // reposo (la vista ya apago esos modos).
+                if (on) {
+                    ruedaFB.setText("RUEDA F");
+                    ruedasB.setText("RUEDAS");
+                }
+                toast(act, on
+                        ? "Mover nitro: arrastra con 1 dedo (la "
+                        + "flama queda a la derecha del dedo)"'''
+EDITOR_07_DESC = "// Los modos son excluyentes: al encender NITRO,"
+
+EDITOR_08_VIEJO = """                cambiarReferencia(act, vista[0], nombres.get(pos));
+            }
+        });
+        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(nitroB);
+        barra.addView(volver);
+        root.addView(barra, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,"""
+EDITOR_08_NUEVO = """                cambiarReferencia(act, vista[0], nombres.get(pos));
+            }
+        });
+        // FASE 6: listeners de RUEDA F ($8) y RUEDAS ($9), DESPUES
+        // del de la lista para no renumerar las $1-$7. Los modos
+        // son excluyentes: al encender uno, los otros dos botones
+        // vuelven a su texto de reposo (la vista ya apago esos
+        // modos con setModoRuedaF/setModoRuedas).
+        ruedaFB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!vista[0].getDatos().hasFx) {
+                    toast(act, "Este auto no tiene registro "
+                            + "de ruedas");
+                    return;
+                }
+                boolean on = !vista[0].isModoRuedaF();
+                vista[0].setModoRuedaF(on);
+                ruedaFB.setText(on ? "RUEDA F: ON" : "RUEDA F");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedasB.setText("RUEDAS");
+                }
+                toast(act, on
+                        ? "Rueda delantera: arrastrala arriba/abajo "
+                        + "con 1 dedo (solo la altura)"
+                        : "Rueda delantera: OFF");
+            }
+        });
+        ruedasB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!vista[0].getDatos().hasFx) {
+                    toast(act, "Este auto no tiene registro "
+                            + "de ruedas");
+                    return;
+                }
+                boolean on = !vista[0].isModoRuedas();
+                vista[0].setModoRuedas(on);
+                ruedasB.setText(on ? "RUEDAS: ON" : "RUEDAS");
+                if (on) {
+                    nitroB.setText("NITRO");
+                    ruedaFB.setText("RUEDA F");
+                }
+                toast(act, on
+                        ? "Tamano de rueda: toca una rueda y "
+                        + "arrastra arriba/abajo (arriba = mas grande)"
+                        : "Tamano de rueda: OFF");
+            }
+        });
+        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(nitroB);
+        barra.addView(ruedaFB);
+        barra.addView(ruedasB);
+        barra.addView(volver);
+        root.addView(barra, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,"""
+EDITOR_08_DESC = "// FASE 6: listeners de RUEDA F ($8) y RUEDAS ($9), DESPUES"
+
+EDITOR_09_VIEJO = """        } catch (Throwable t) {
+            d.hasRef = false;
+        }
+        // Registro del creado (fx + nitro).
+        float[] fx = leerFx(name);
+        if (fx != null) {
+            d.hasFx = true;"""
+EDITOR_09_NUEVO = """        } catch (Throwable t) {
+            d.hasRef = false;
+        }
+        // Registro del creado (fx + nitro + escalas de llanta).
+        float[] fx = leerFx(name);
+        if (fx != null) {
+            d.hasFx = true;"""
+EDITOR_09_DESC = "// Registro del creado (fx + nitro)."
+
+EDITOR_10_VIEJO = """            d.d1x = fx[4]; d.d1y = fx[5];
+            d.d2x = fx[6]; d.d2y = fx[7];
+            d.nitroX = (int) fx[8]; d.nitroY = (int) fx[9];
+            // (0,0) es "sin nitro": el default es (-55, 80).
+            d.hasNitro = (d.nitroX != 0 || d.nitroY != 0);
+        }"""
+EDITOR_10_NUEVO = """            d.d1x = fx[4]; d.d1y = fx[5];
+            d.d2x = fx[6]; d.d2y = fx[7];
+            d.nitroX = (int) fx[8]; d.nitroY = (int) fx[9];
+            // FASE 6: escalas de llanta (1.0 si no las trae).
+            d.wheel1Scale = fx[10]; d.wheel2Scale = fx[11];
+            // (0,0) es "sin nitro": el default es (-55, 80).
+            d.hasNitro = (d.nitroX != 0 || d.nitroY != 0);
+        }"""
+EDITOR_10_DESC = "// FASE 6: escalas de llanta (1.0 si no las trae)."
+
+EDITOR_11_VIEJO = """        return new int[]{l, t, r, b};
+    }
+
+    // Lee fx + nitro del registro del creado en cars_extra.bin.
+    // Devuelve {x1,y1,x2,y2,d1x,d1y,d2x,d2y,nitroX,nitroY} o null.
+    // Offsets (diseno, confirmados en CarBuilder.java): X1 fO+20,
+    // Y1 fO+24, X2 fO+28, Y2 fO+32, d1x fO+36, d1y fO+40, d2x
+    // fO+44, d2y fO+48. Nitro: 2 ints LE tras logo + 2 UTF vacios.
+    static float[] leerFx(String name) {
+        try {
+            byte[] b = leerBin();"""
+EDITOR_11_NUEVO = """        return new int[]{l, t, r, b};
+    }
+
+    // Lee fx + nitro + escalas de llanta del registro del creado
+    // en cars_extra.bin. Devuelve
+    // {x1,y1,x2,y2,d1x,d1y,d2x,d2y,nitroX,nitroY,
+    //  wheel1Scale,wheel2Scale} o null.
+    // Offsets (diseno, confirmados en CarBuilder.java): X1 fO+20,
+    // Y1 fO+24, X2 fO+28, Y2 fO+32, d1x fO+36, d1y fO+40, d2x
+    // fO+44, d2y fO+48. Nitro: 2 ints LE tras logo + 2 UTF vacios.
+    // Escalas (FASE 6): wheel1Scale/wheel2Scale son los dos floats
+    // tras wheel2Name (ver offEscalas): 1.0 por defecto en los
+    // creados. Si el registro no las trae (corto), quedan en 1.0.
+    static float[] leerFx(String name) {
+        try {
+            byte[] b = leerBin();"""
+EDITOR_11_DESC = "// Lee fx + nitro del registro del creado en cars_extra.bin."
+
+EDITOR_12_VIEJO = """                CarBuilder.Rec r = CarBuilder.rec(b, p);
+                if (r == null) return null;
+                if (r.name.equals(name)) {
+                    float[] f = new float[10];
+                    f[0] = bits(b, r.fO + 20); // X1
+                    f[1] = bits(b, r.fO + 24); // Y1
+                    f[2] = bits(b, r.fO + 28); // X2"""
+EDITOR_12_NUEVO = """                CarBuilder.Rec r = CarBuilder.rec(b, p);
+                if (r == null) return null;
+                if (r.name.equals(name)) {
+                    float[] f = new float[12];
+                    f[0] = bits(b, r.fO + 20); // X1
+                    f[1] = bits(b, r.fO + 24); // Y1
+                    f[2] = bits(b, r.fO + 28); // X2"""
+EDITOR_12_DESC = "float[] f = new float[10];"
+
+EDITOR_13_VIEJO = """                            CarBuilder.utf(b, r.logoEnd));
+                    f[8] = CarBuilder.le(b, c2);     // nitroX
+                    f[9] = CarBuilder.le(b, c2 + 4); // nitroY
+                    return f;
+                }
+                p = r.end;"""
+EDITOR_13_NUEVO = """                            CarBuilder.utf(b, r.logoEnd));
+                    f[8] = CarBuilder.le(b, c2);     // nitroX
+                    f[9] = CarBuilder.le(b, c2 + 4); // nitroY
+                    f[10] = 1f; f[11] = 1f;
+                    int w2 = offEscalas(b, r);
+                    if (w2 > 0 && w2 + 8 <= r.end) {
+                        f[10] = bits(b, w2);     // wheel1Scale
+                        f[11] = bits(b, w2 + 4); // wheel2Scale
+                        if (!Float.isFinite(f[10])
+                                || f[10] <= 0f) f[10] = 1f;
+                        if (!Float.isFinite(f[11])
+                                || f[11] <= 0f) f[11] = 1f;
+                    }
+                    return f;
+                }
+                p = r.end;"""
+EDITOR_13_DESC = "f[10] = 1f; f[11] = 1f;"
+
+EDITOR_14_VIEJO = """        } catch (Throwable t) {
+        }
+        return null;
+    }
+
+    static float bits(byte[] b, int p) {"""
+EDITOR_14_NUEVO = """        } catch (Throwable t) {
+        }
+        return null;
+    }
+
+    // Offset de wheel1Scale en el registro (FASE 6): tras el
+    // nitro (2 ints) + 3 floats de color de caliper (20 B) van
+    // wheel1Name y wheel2Name (UTF); wheel1Scale es el float
+    // justo despues de wheel2Name, wheel2Scale el siguiente.
+    // Es el mismo recorrido que CarBuilder.rec usa para sO
+    // (sO = w2 + 8). -1 si el registro no llega ahi.
+    static int offEscalas(byte[] b, CarBuilder.Rec r) {
+        try {
+            int c2 = CarBuilder.utf(b,
+                    CarBuilder.utf(b, r.logoEnd));
+            if (c2 + 20 > r.end) return -1;
+            int w2 = CarBuilder.utf(b,
+                    CarBuilder.utf(b, c2 + 20));
+            if (w2 + 8 > r.end) return -1;
+            return w2;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    static float bits(byte[] b, int p) {"""
+EDITOR_14_DESC = "}"
+
+EDITOR_15_VIEJO = """    }
+
+    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+"""
+EDITOR_15_NUEVO = """    }
+
+    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    // Clamp para floats (FASE 6: escalas de llanta).
+    static float clampF(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+"""
+EDITOR_15_DESC = "return v < lo ? lo : (v > hi ? hi : v);"
+
+EDITOR_16_VIEJO = """                    int ny = CarBuilder.le(b, c2 + 4);
+                    if (nx < -400 || nx > 400) return false;
+                    if (ny < -100 || ny > 300) return false;
+                }
+                p = r.end;
+            }"""
+EDITOR_16_NUEVO = """                    int ny = CarBuilder.le(b, c2 + 4);
+                    if (nx < -400 || nx > 400) return false;
+                    if (ny < -100 || ny > 300) return false;
+                    // FASE 6: escalas de llanta (si el registro las
+                    // trae): finitas y en rango sensato. Si no las
+                    // trae, no se comprueban (guardar tampoco las
+                    // escribe).
+                    int w2v = offEscalas(b, r);
+                    if (w2v > 0 && w2v + 8 <= r.end) {
+                        float s1 = bits(b, w2v);
+                        float s2 = bits(b, w2v + 4);
+                        if (Float.isNaN(s1) || Float.isInfinite(s1)
+                                || Float.isNaN(s2)
+                                || Float.isInfinite(s2)) return false;
+                        if (s1 < 0.1f || s1 > 5f) return false;
+                        if (s2 < 0.1f || s2 > 5f) return false;
+                    }
+                }
+                p = r.end;
+            }"""
+EDITOR_16_DESC = "// FASE 6: escalas de llanta (si el registro las"
+
+EDITOR_17_VIEJO = """        float ty = view.getEditTy();
+        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        // El nitro movido en modo NITRO tambien cuenta como cambio.
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f && !view.isNitroMovido()) {
+            toast(act, "Sin cambios: nada que guardar");
+            return false;
+        }"""
+EDITOR_17_NUEVO = """        float ty = view.getEditTy();
+        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        // El nitro movido en modo NITRO tambien cuenta como cambio,
+        // y en FASE 6 la altura delantera (RUEDA F) y los tamanos
+        // de llanta (RUEDAS).
+        boolean cambioRuedaF = view.isRuedaFMovido()
+                || Math.abs(view.getEditFy()) > 0.5f;
+        boolean cambioRuedas = view.isRuedasMovido()
+                || Math.abs(view.getEditScaleR() - 1f) > 0.001f
+                || Math.abs(view.getEditScaleF() - 1f) > 0.001f;
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f && !view.isNitroMovido()
+                && !cambioRuedaF && !cambioRuedas) {
+            toast(act, "Sin cambios: nada que guardar");
+            return false;
+        }"""
+EDITOR_17_DESC = "// El nitro movido en modo NITRO tambien cuenta como cambio."
+
+EDITOR_18_VIEJO = """        float d3x = bits(bin, fO + 52), d3y = bits(bin, fO + 56);
+        int nitroX = CarBuilder.le(bin, c2);
+        int nitroY = CarBuilder.le(bin, c2 + 4);
+        // Si el nitro se movio en el editor (modo NITRO), manda
+        // la posicion de la vista (en coordenadas del registro);
+        // si no, la de disco (como antes, sin cambios)."""
+EDITOR_18_NUEVO = """        float d3x = bits(bin, fO + 52), d3y = bits(bin, fO + 56);
+        int nitroX = CarBuilder.le(bin, c2);
+        int nitroY = CarBuilder.le(bin, c2 + 4);
+        // FASE 6: escalas de llanta actuales (de disco; 1.0 si el
+        // registro no las trae). Su offset lo da offEscalas.
+        float w1s = 1f, w2s = 1f;
+        int w2 = offEscalas(bin, rec);
+        if (w2 > 0 && w2 + 8 <= rec.end) {
+            w1s = bits(bin, w2);
+            w2s = bits(bin, w2 + 4);
+            if (!Float.isFinite(w1s) || w1s <= 0f) w1s = 1f;
+            if (!Float.isFinite(w2s) || w2s <= 0f) w2s = 1f;
+        }
+        // Si el nitro se movio en el editor (modo NITRO), manda
+        // la posicion de la vista (en coordenadas del registro);
+        // si no, la de disco (como antes, sin cambios)."""
+EDITOR_18_DESC = "// FASE 6: escalas de llanta actuales (de disco; 1.0 si el"
+
+EDITOR_19_VIEJO = """            nD3x = (d3x + 21.5f) * s + ftx - 21.5f;
+            nD3y = (d3y + 21.5f) * s + fty - 21.5f;
+        }
+        // El nitro se mueve con el cuerpo (misma s+t), entero y
+        // con clamp (ancla de carrera, -400..400 / -100..300).
+        int nNitroX = clampInt(Math.round(nitroX * s + ftx),"""
+EDITOR_19_NUEVO = """            nD3x = (d3x + 21.5f) * s + ftx - 21.5f;
+            nD3y = (d3y + 21.5f) * s + fty - 21.5f;
+        }
+        // FASE 6, RUEDA F: la altura delantera (editFy, en
+        // coordenadas del lienzo ORIGINAL) se suma a Y2/d2y ANTES
+        // de la transformacion del auto: al guardar, Y2 y d2y
+        // quedan distintos de Y1/d1y (el registro ya no pone la
+        // misma altura a las dos ruedas). La trasera no se toca.
+        float editFy = view.getEditFy();
+        if (Math.abs(editFy) > 0.5f) {
+            nY2 = (y2 + editFy) * s + fty;
+            nD2y = (d2y + 21.5f + editFy) * s + fty - 21.5f;
+        }
+        // FASE 6, RUEDAS: las escalas de llanta se multiplican por
+        // los factores de la vista (1.0 = sin cambio). No tocan
+        // X1/Y1/X2/Y2 ni d1/d2 (la llanta se centra en el disco y
+        // escala con wheel1Scale/wheel2Scale). Clamp 0.25..4.0
+        // para no escribir un valor absurdo si algo falla.
+        float nW1s = clampF(w1s * view.getEditScaleR(),
+                0.25f, 4.0f);
+        float nW2s = clampF(w2s * view.getEditScaleF(),
+                0.25f, 4.0f);
+        // El nitro se mueve con el cuerpo (misma s+t), entero y
+        // con clamp (ancla de carrera, -400..400 / -100..300).
+        int nNitroX = clampInt(Math.round(nitroX * s + ftx),"""
+EDITOR_19_DESC = "// FASE 6, RUEDA F: la altura delantera (editFy, en"
+
+EDITOR_20_VIEJO = '''        }
+        CarBuilder.put(nb, c2, nNitroX);
+        CarBuilder.put(nb, c2 + 4, nNitroY);
+        // Validar el bin parcheado ANTES de escribir nada.
+        if (!validarBin(nb, name)) {
+            toast(act, "El bin parcheado no valida: "'''
+EDITOR_20_NUEVO = '''        }
+        CarBuilder.put(nb, c2, nNitroX);
+        CarBuilder.put(nb, c2 + 4, nNitroY);
+        // FASE 6: escalas de llanta (solo si el registro las trae;
+        // si w2 es -1 no se tocan). Misma longitud: dos floats.
+        if (w2 > 0 && w2 + 8 <= rec.end) {
+            putF(nb, w2, nW1s);
+            putF(nb, w2 + 4, nW2s);
+        }
+        // Validar el bin parcheado ANTES de escribir nada.
+        if (!validarBin(nb, name)) {
+            toast(act, "El bin parcheado no valida: "'''
+EDITOR_20_DESC = "// FASE 6: escalas de llanta (solo si el registro las trae;"
+
+PARES_EDITOR = (
+    (EDITOR_01_VIEJO, EDITOR_01_NUEVO, EDITOR_01_DESC),
+    (EDITOR_02_VIEJO, EDITOR_02_NUEVO, EDITOR_02_DESC),
+    (EDITOR_03_VIEJO, EDITOR_03_NUEVO, EDITOR_03_DESC),
+    (EDITOR_04_VIEJO, EDITOR_04_NUEVO, EDITOR_04_DESC),
+    (EDITOR_05_VIEJO, EDITOR_05_NUEVO, EDITOR_05_DESC),
+    (EDITOR_06_VIEJO, EDITOR_06_NUEVO, EDITOR_06_DESC),
+    (EDITOR_07_VIEJO, EDITOR_07_NUEVO, EDITOR_07_DESC),
+    (EDITOR_08_VIEJO, EDITOR_08_NUEVO, EDITOR_08_DESC),
+    (EDITOR_09_VIEJO, EDITOR_09_NUEVO, EDITOR_09_DESC),
+    (EDITOR_10_VIEJO, EDITOR_10_NUEVO, EDITOR_10_DESC),
+    (EDITOR_11_VIEJO, EDITOR_11_NUEVO, EDITOR_11_DESC),
+    (EDITOR_12_VIEJO, EDITOR_12_NUEVO, EDITOR_12_DESC),
+    (EDITOR_13_VIEJO, EDITOR_13_NUEVO, EDITOR_13_DESC),
+    (EDITOR_14_VIEJO, EDITOR_14_NUEVO, EDITOR_14_DESC),
+    (EDITOR_15_VIEJO, EDITOR_15_NUEVO, EDITOR_15_DESC),
+    (EDITOR_16_VIEJO, EDITOR_16_NUEVO, EDITOR_16_DESC),
+    (EDITOR_17_VIEJO, EDITOR_17_NUEVO, EDITOR_17_DESC),
+    (EDITOR_18_VIEJO, EDITOR_18_NUEVO, EDITOR_18_DESC),
+    (EDITOR_19_VIEJO, EDITOR_19_NUEVO, EDITOR_19_DESC),
+    (EDITOR_20_VIEJO, EDITOR_20_NUEVO, EDITOR_20_DESC),
+)
+
+
+def aplicar_editor():
+    """Aplica los cambios en trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Fase 6 en trabajo/CarEditor.java ==")
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src = read(JAVA_EDITOR)
+    # Idempotencia PRIMERO (antes que la sanidad de base).
+    if "offEscalas" in src and "RUEDA F: ON" in src \
+            and "RUEDAS: ON" in src and "clampF" in src:
+        print("  offEscalas + RUEDA F: ON + RUEDAS: ON + clampF")
+        print("  ya estan en CarEditor.java: YA esta aplicado.")
+        print("  (no se hace nada)")
+        return False
+    # Sanidad: editor de la flama (lista + modo nitro).
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "setTextColor", "guardar(",
+                 "validarBin", "leerFx"):
+        if need not in src:
+            fail("CarEditor.java no trae %s (no es el de la "
+                 "flama?)" % need)
+    for viejo, nuevo, que in PARES_EDITOR:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla editor %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de editor %s ya esta (parche a "
+                 "medias? restaura desde .antes_fase6)"
+                 % que)
+    for viejo, nuevo, que in PARES_EDITOR:
+        src = src.replace(viejo, nuevo)
+    for viejo, nuevo, que in PARES_EDITOR:
+        if nuevo not in src:
+            fail("verificacion editor: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion editor: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion editor: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    backup(JAVA_EDITOR, BAK)
+    write(JAVA_EDITOR, src)
+    print("  OK [Datos.wheel1Scale/wheel2Scale + leerFx 12 floats]")
+    print("  OK [offEscalas + guardar Y2/d2y + escalas + validarBin]")
+    print("  OK [botones RUEDA F ($8) y RUEDAS ($9)]")
+    print("  (trabajo/CarEditor.java actualizado; respaldo %s)"
+          % (JAVA_EDITOR + BAK))
+    return True
+
+def _campo_flotante(sm, nombre):
+    """Valor del campo estatico final <nombre> en el .smali, o None
+    si no se halla su declaracion con valor. baksmali lo escribe
+    como '.field ... <nombre>:F = <valor>f'."""
+    m = re.search(re.escape(nombre) + r":F\s*=\s*([0-9.eE+-]+)f?",
+                  sm)
+    return m.group(1) if m else None
+
+
+def _verificar_escala_smali(sm):
+    """La vista compilada trae AVAIL 0.50 (el agrandado visual) y
+    LINEA_Y 0.7667 (SIN CAMBIO), y ninguno del ajuste garage."""
+    v_avail = _campo_flotante(sm, "AVAIL_FRAC")
+    v_linea = _campo_flotante(sm, "LINEA_Y_FRAC")
+    if v_avail is not None and v_linea is not None:
+        try:
+            if abs(float(v_avail) - 0.5) > 0.001:
+                fail("CarEditorView.smali: AVAIL_FRAC = %s "
+                     "(se esperaba 0.50f)" % v_avail)
+        except ValueError:
+            fail("CarEditorView.smali: AVAIL_FRAC = %s (no numerico)"
+                 % v_avail)
+        if not v_linea.startswith("0.7666666"):
+            fail("CarEditorView.smali: LINEA_Y_FRAC = %s "
+                 "(se esperaba 0.76666665f)" % v_linea)
+    else:
+        print("  AVISO: sin declaracion con valor en el .smali; "
+              "se verifica por literales")
+        if "0.5f" not in sm:
+            fail("CarEditorView.smali: no trae el literal 0.5f")
+        if "0.7666666" not in sm:
+            fail("CarEditorView.smali: no trae el literal "
+                 "0.76666665f")
+    if "0.37f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.37f "
+             "(ajuste garage)")
+    if "0.7395833" in sm:
+        fail("CarEditorView.smali: todavia trae 0.7395833 "
+             "(ajuste garage)")
+    if "0.28f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.28f (AVAIL viejo)")
+
+
+def _verificar_firmas_smali(sm):
+    """La vista compilada trae las firmas con sFija (escala comun,
+    sin cambio), los metodos del modo nitro, loadFlame y el
+    desplazamiento de arrastre, mas los metodos Fase 6."""
+    if "transform(IIFFIF)[F" not in sm:
+        fail("CarEditorView.smali: no trae transform(IIFFIF)[F "
+             "(la firma con sFija de la escala comun)")
+    if "transform(IIFFI)[F" in sm:
+        fail("CarEditorView.smali: todavia trae transform(IIFFI)[F "
+             "(la firma vieja sin sFija)")
+    nuevo_dib = ("dibujarAuto(Landroid/graphics/Canvas;"
+                 "Landroid/graphics/Bitmap;"
+                 "IIIIIIFFIZLandroid/graphics/Paint;F)[F")
+    if nuevo_dib not in sm:
+        fail("CarEditorView.smali: no trae la firma de dibujarAuto "
+             "con sFija")
+    for need in ("setModoNitro", "isModoNitro", "moverNitroA",
+                 "isNitroMovido", "getNitroX", "getNitroY",
+                 "clampInt", "loadFlame", "ARRASTRE_DX",
+                 # FASE 6: modos, getters y movimiento de ruedas.
+                 # (El arrastre de RUEDA F va inline en
+                 # onTouchEvent, como el del cuerpo: no hay
+                 # metodo moverRuedaF.)
+                 "setModoRuedaF", "isModoRuedaF",
+                 "isRuedaFMovido", "getEditFy",
+                 "setModoRuedas", "isModoRuedas", "isRuedasMovido",
+                 "getEditScaleR", "getEditScaleF", "paintLlanta",
+                 "tireR_R", "tireR_F"):
+        if need not in sm:
+            fail("CarEditorView.smali: no trae %s (modo nitro / "
+                 "flama / Fase 6)" % need)
+    if ("loadFlame(Landroid/content/Context;)"
+            "Landroid/graphics/Bitmap;") not in sm:
+        fail("CarEditorView.smali: no trae la firma loadFlame"
+             "(Context)Bitmap")
+    if "graphics/nitro.png" not in sm:
+        fail("CarEditorView.smali: no trae graphics/nitro.png "
+             "(la ruta de la flama)")
+
+
+def instalar_clase():
+    print("== Instalar CarEditor.java + CarEditorView.java ==")
+    for src in (JAVA_EDITOR, JAVA_VIEW):
+        if not os.path.exists(src):
+            fail("no esta %s (baja %s a trabajo/)"
+                 % (src, os.path.basename(src)))
+    src_view = read(JAVA_VIEW)
+    if "AVAIL_FRAC = 0.50f" not in src_view \
+            or "moverNitroA" not in src_view \
+            or "loadFlame" not in src_view \
+            or "ARRASTRE_DX" not in src_view \
+            or "graphics/nitro.png" not in src_view \
+            or "setModoRuedaF" not in src_view \
+            or "setModoRuedas" not in src_view \
+            or "getEditFy" not in src_view \
+            or "getEditScaleR" not in src_view \
+            or "getEditScaleF" not in src_view:
+        fail("CarEditorView.java no trae AVAIL 0.50f, moverNitroA, "
+             "loadFlame, ARRASTRE_DX, nitro.png y los metodos "
+             "Fase 6 antes de compilar (no se aplico el cambio?)")
+    if ESPERADO_LINEA not in src_view:
+        fail("CarEditorView.java no trae LINEA_Y 368f/480f antes "
+             "de compilar")
+    src_editor = read(JAVA_EDITOR)
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "setTextColor",
+                 # FASE 6
+                 "offEscalas", "RUEDA F: ON", "RUEDAS: ON",
+                 "clampF", "wheel1Scale", "wheel2Scale"):
+        if need not in src_editor:
+            fail("CarEditor.java no trae %s antes de compilar "
+                 "(no se aplico el cambio?)" % need)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put (Fase 4: el guardado parchea el registro
+    # con CarBuilder.put).
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados (el wildcard
+    # falla porque otros archivos necesitan stubs).
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    # LECCION v2.2 (5 dic): hay que copiar TODAS las .smali, no
+    # solo el .smali principal; si falta una interna, el tap
+    # revienta con NoClassDefFoundError. Se exige que CADA .class
+    # de javac tenga su .smali instalado, y ademas las 13.
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan13 = ESPERADAS_13 - halladas
+    if faltan13:
+        fail("no estan las 13 clases: faltan %s"
+             % ", ".join(sorted(faltan13)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames(",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView",
+                            "AdapterBlanco",
+                            # FASE 6
+                            "offEscalas", "clampF", "wheel1Scale",
+                            "wheel2Scale", "RUEDA F", "RUEDAS"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX",
+                            "loadFlame", "ARRASTRE_DX",
+                            "graphics/nitro.png",
+                            # FASE 6 (el arrastre de RUEDA F va
+                            # inline en onTouchEvent, como el del
+                            # cuerpo: no hay metodo moverRuedaF)
+                            "setModoRuedaF",
+                            "isRuedaFMovido", "getEditFy",
+                            "setModoRuedas", "isRuedasMovido",
+                            "getEditScaleR", "getEditScaleF",
+                            "paintLlanta"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        # $3=GUARDAR, $4=RESTAURAR, $5=VOLVER, $6=NITRO: los cuatro
+        # son View.OnClickListener (en ese orden en el codigo).
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        # $7 = toque de la lista (AdapterView.OnItemClickListener).
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+        # $8 = RUEDA F, $9 = RUEDAS (FASE 6, DESPUES del de la
+        # lista para no renumerar las $1-$7).
+        "CarEditor$8.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDA F: ON", "setModoRuedaF"),
+        "CarEditor$9.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDAS: ON", "setModoRuedas"),
+        # AdapterBlanco = texto BLANCO en la lista (clase con
+        # nombre propio, no anonima: no renumera las $1-$7).
+        # ArrayAdapter vive AQUI (es su superclase: .super
+        # Landroid/widget/ArrayAdapter;), NO en CarEditor.smali:
+        # el principal solo instancia AdapterBlanco.
+        "CarEditor$AdapterBlanco.smali": ("getView", "setTextColor",
+                                          "ArrayAdapter"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+    # La vista compilada trae AVAIL 0.50 y LINEA_Y 0.7667, las
+    # firmas con sFija, el modo nitro, loadFlame y ARRASTRE_DX,
+    # mas los metodos Fase 6.
+    sm_view = read(os.path.join("java/smali/com/mod",
+                                "CarEditorView.smali"))
+    _verificar_escala_smali(sm_view)
+    _verificar_firmas_smali(sm_view)
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas de AMBOS archivos
+    ANTES de parchear nada. Asi un fallo en el editor no deja la
+    vista ya parcheada (atomico entre archivos, no solo por
+    archivo). Si un archivo ya esta aplicado, se salta (es
+    idempotente). No escribe nada."""
+    print("== Pre-vuelo (anclas de ambos archivos) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    vista_ya = ("editFy" in src_v and "setModoRuedaF" in src_v
+                and "setModoRuedas" in src_v
+                and "paintLlanta" in src_v)
+    editor_ya = ("offEscalas" in src_e and "RUEDA F: ON" in src_e
+                 and "RUEDAS: ON" in src_e and "clampF" in src_e)
+    if not vista_ya:
+        for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                     "float sComun = 0f;", "float sFija",
+                     "moverNitroA", "modoNitro", "loadFlame",
+                     "ARRASTRE_DX", "paintFlama"):
+            if need not in src_v:
+                fail("pre-vuelo vista: no trae %s" % need)
+        for viejo, nuevo, que in PARES_VISTA:
+            n = src_v.count(viejo)
+            if n != 1:
+                fail("pre-vuelo vista %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_v:
+                fail("pre-vuelo vista %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    if not editor_ya:
+        for need in ("nombresOriginales", "cambiarReferencia",
+                     "NITRO: ON", "ListView", "ArrayAdapter",
+                     "AdapterBlanco", "guardar(", "validarBin",
+                     "leerFx"):
+            if need not in src_e:
+                fail("pre-vuelo editor: no trae %s" % need)
+        for viejo, nuevo, que in PARES_EDITOR:
+            n = src_e.count(viejo)
+            if n != 1:
+                fail("pre-vuelo editor %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_e:
+                fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    print("  OK [anclas de ambos archivos]")
+
+
+print("== Fase 6 del editor: RUEDA F + RUEDAS ==")
+print("  (altura delantera independiente + tamano de llanta")
+print("   por separado; modos excluyentes con NITRO)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_vista = aplicar_vista()
+cambio_editor = aplicar_editor()
+# Idempotencia REAL: no basta con que el Java este parcheado
+# (la primera corrida puede haber fallado en la verificacion
+# del .smali y no haber instalado nada). Solo se salta si el
+# .smali YA instalado en dec_totalfix trae el codigo nuevo;
+# si no, se recompila e instala aunque el Java ya este listo.
+if not cambio_vista and not cambio_editor:
+    vista_ok = False
+    editor_ok = False
+    smali_v = os.path.join(DEST, "CarEditorView.smali")
+    smali_8 = os.path.join(DEST, "CarEditor$8.smali")
+    smali_9 = os.path.join(DEST, "CarEditor$9.smali")
+    if os.path.exists(smali_v):
+        txt_v = read(smali_v)
+        vista_ok = ("setModoRuedaF" in txt_v
+                    and "setModoRuedas" in txt_v
+                    and "getEditFy" in txt_v
+                    and "getEditScaleR" in txt_v
+                    and "getEditScaleF" in txt_v)
+    if os.path.exists(smali_8) and os.path.exists(smali_9):
+        txt_8 = read(smali_8)
+        txt_9 = read(smali_9)
+        editor_ok = ("RUEDA F: ON" in txt_8
+                     and "setModoRuedaF" in txt_8
+                     and "RUEDAS: ON" in txt_9
+                     and "setModoRuedas" in txt_9)
+    if vista_ok and editor_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("No se recompilo ni reinstalo nada.")
+        sys.exit(0)
+    print("  (Java ya parcheado, pero el .smali instalado no trae "
+          "el cambio: se recompila e instala)")
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt "
+      "&& adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - EDITAR AUTO -> lista de creados -> elegir "
+      "Tsuru_GSR_2000.")
+print("  - Boton RUEDA F (RUEDA F: ON): arrastrar la rueda")
+print("    delantera arriba/abajo con 1 dedo; la rueda delantera")
+print("    se mueve y la trasera NO. La lectura viva muestra")
+print("    \"RUEDA F\" y \"altF +Npx\". GUARDAR: el fx queda con")
+print("    Y2 != Y1 (verificar en carrera).")
+print("  - Boton RUEDAS (RUEDAS: ON): tocar una rueda y arrastrar")
+print("    arriba/abajo; SOLO esa rueda cambia de tamano (circulo")
+print("    amarillo punteado) y la otra NO. La lectura viva")
+print("    muestra \"RUEDAS\" y \"llanta T x1.00 F x1.20\". GUARDAR:")
+print("    wheel1Scale y wheel2Scale quedan distintos (verificar")
+print("    en carrera).")
+print("  - NITRO, pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER")
+print("    siguen igual; la calibracion no cambio; un segundo")
+print("    GUARDAR dice \"Sin cambios\".")

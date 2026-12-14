@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR TEMPLATEPICKER — instala el selector manual de plantilla.
+PROBLEMA: la plantilla es automatica por peso y potencia (pickTemplate)
+y no habia forma de forzar una en especifico (ej. el Koenigsegg Agera
+para el Jesko Absolut). La plantilla te da solo las opciones del tamano
+mas aproximado; deberia dejarte una extension para seguir buscando en
+todas las demas.
+SOLUCIÓN: TemplatePicker.java lista TODOS los autos de cars.bin en un
+dialogo y guarda la eleccion en TemplatePicker.manualTemplate (null =
+automatica). pickTemplate/pickCamionTemplate lo revisan primero (parche
+smali aparte, patch_templatepicker.txt) y lo devuelven si esta puesto.
+Requiere en trabajo/: TemplatePicker.txt
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_templatepicker.txt
+Después: aplicar patch_templatepicker.txt y el boton en CarForm,
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+SRC = "trabajo/TemplatePicker.txt"
+if not os.path.exists(SRC):
+    print("ERROR: no está", SRC, "(baja TemplatePicker.txt a trabajo/)"); sys.exit(1)
+shutil.copy2(SRC, "trabajo/TemplatePicker.java")
+print("== Compilar TemplatePicker.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+os.makedirs("java/stub/com/mod", exist_ok=True)
+shutil.copy2("trabajo/TemplatePicker.java", "java/src/com/mod/TemplatePicker.java")
+# Stub de CarBuilder SOLO para compilar (no se instala).
+# OJO: el Rec real trae el nombre ya como String en el campo 'name'
+# (no hay nameO); y 'end' es el offset del siguiente registro.
+stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+with open(stub_cb, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarBuilder {\n"
+            "    public static class Rec {\n"
+            "        public String name;\n"
+            "        public int end;\n"
+            "    }\n"
+            "    public static int le(byte[] b, int off) { return 0; }\n"
+            "    public static Rec rec(byte[] b, int off) { return null; }\n"
+            "    public static String text(byte[] b, int off) { return null; }\n"
+            "}\n")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/TemplatePicker.java", stub_cb], "javac")
+clases = sorted(glob.glob("java/out/com/mod/TemplatePicker*.class"))
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+print("== Instalar TemplatePicker.smali (+ clases internas $1, $2) ==")
+# El addButton usa un OnClickListener anonimo (TemplatePicker$1) y el
+# show() un DialogInterface.OnClickListener (TemplatePicker$2); si no
+# se instalan, el juego tira NoClassDefFoundError: TemplatePicker$1
+# al abrir el formulario (buildSizeSelector -> addButton).
+import glob as _glob
+for src in sorted(_glob.glob("java/smali/com/mod/TemplatePicker*.smali")):
+    name = os.path.basename(src)
+    dst = os.path.join(BASE, name)
+    if os.path.exists(dst):
+        bak = dst + ".antes_templatepicker"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+            print("  respaldo:", bak)
+    shutil.copy2(src, dst)
+    print("  OK [", name, "]")
+print("LISTO. Falta: patch_templatepicker.txt (pickTemplate) y el boton en CarForm.")

@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+COMMIT beta 2.0 — respaldo con nombre de la build actual.
+Guarda la build tal como está (APK + decodificado + parches) para poder
+rescatarla si el siguiente movimiento sale mal.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hacer_commit_beta02.txt
+"""
+import os, sys, shutil, datetime
+
+PROYECTO = os.getcwd()
+APK = "Drag_racing_totalfix.apk"
+DEC = "dec_totalfix"
+DEST = os.path.join("respaldo", "beta-2.0")
+
+if not os.path.exists(APK):
+    print("ERROR: no está", APK, "en", PROYECTO); sys.exit(1)
+if not os.path.isdir(DEC):
+    print("ERROR: no está", DEC, "en", PROYECTO); sys.exit(1)
+if os.path.exists(DEST):
+    print("ERROR: ya existe", DEST, "(no lo pises, usa otro nombre)"); sys.exit(1)
+
+print("== Commit beta 2.0 ==")
+os.makedirs(DEST)
+# 1) APK con nombre
+apk_dest = os.path.join(DEST, "Drag Racing Extended beta 2.0.apk")
+shutil.copy2(APK, apk_dest)
+print("  OK [APK]", os.path.getsize(apk_dest), "B")
+# 2) decodificado completo (para reconstruir o sacar archivos)
+dec_dest = os.path.join(DEST, "dec_totalfix")
+shutil.copytree(DEC, dec_dest)
+print("  OK [dec_totalfix]")
+# 3) changelog de esta versión
+cambios = """beta 2.0 — 2026-12-02
+========================
+Base: TotalFix (la estable, 112 autos).
+
+Qué trae esta build (todo lo de beta 0.1 + lo nuevo):
+- Selector de tamaño de lienzo en el generador (Plantilla / Seguir tipo /
+  Elise 272x136 / Golf GTI 295x130 / Firestarter 368x172 / Camión 470x239 /
+  Personalizado). La opción Plantilla usa el tamaño del _Detail.png de la
+  plantilla del auto (fix decodeStream: BitmapFactory no tiene la sobrecarga
+  (InputStream, Options); se usa (InputStream, null, Options)).
+- Campo Escala (0.5 - 2.0) + resize por contenido.
+- Comparador de tamaño (tercera sección del creador): auto nuevo arriba,
+  referencia abajo, como la pantalla de resultados de carrera. Selector de
+  Referencia (10 autos originales bien medidos; SIN Mastretta ni VUHL
+  original). Fondo negro, marco ROJO en los límites, recorte de alerón/antena.
+- TUNER PROPIO PARA GENERADOS (nuevo, vive en el concesionario, no baja al
+  garage): botones LISTA / CORRER / MEJORAS. CORRER reemplaza COMPRAR (abre
+  la selección de modo sin comprar). MEJORAS abre el GenTuner (sliders de
+  relación final + cada marcha + duración de nitro).
+- Guardar en el tuner: las marchas se escriben en dealer_gears.txt Y en el
+  registro del auto en cars_extra.bin + CarModelData.reload() (sin reload la
+  carrera usa el caché viejo). Confirmado: Monte Carlo 2.953, 1.837, 1.252,
+  0.896 en carrera rápida.
+- Nitro: duración en ms (default 3000), slider en segundos. La carrera usa
+  CarSetting.getNitroTime() (RaceView lo copia al arrancar); el setting usa
+  setNitroTime (no setNitroDuration). El botón del nitro solo aparece si
+  carUpgrades[3] > 1 (nitro = slot 3, nivel 2+): por eso el nitro necesita
+  el sistema de MEJORAS INSTALABLES propio (pendiente, siguiente paso).
+- Diálogo del tuner en el hilo UI (Handler + Looper.getMainLooper());
+  GenTuner$Show público.
+
+Archivos clave modificados / nuevos:
+- smali_classes5/com/mod/ImageProc.smali (canvas, escala, resize, bbox trim)
+- smali_classes5/com/mod/CarForm.smali + CarForm$5/$7 (selector, escala,
+  comparador, plantilla)
+- smali_classes5/com/mod/SizeCompare.smali + $1..$4 (comparador)
+- smali_classes5/com/mod/GenTuner.smali + $1..$4 + $Show (tuner propio)
+- smali_classes5/com/mod/DealerGears.smali (de DealerGears.java: marchas y
+  nitro por nombre interno, guardado en cars_extra.bin)
+- smali_classes2/.../CarLotView$6.smali (MEJORAS -> tuner, hilo UI)
+- smali_classes2/.../CarLotView$4.smali (COMPRAR -> CORRER)
+- smali_classes2/.../CarLotView.smali (botones CORRER / MEJORAS)
+- smali_classes2/.../PlayerLayer.smali (flotante en getSelectedCar +
+  aplicar tuner al devolver el seleccionado)
+"""
+with open(os.path.join(DEST, "cambios.txt"), "w", encoding="utf-8") as f:
+    f.write(cambios)
+print("  OK [cambios.txt]")
+print("COMMIT beta 2.0 LISTO en:", DEST)
+print("Para rescatarla: instala el APK de esa carpeta, o reconstruye desde su dec_totalfix.")

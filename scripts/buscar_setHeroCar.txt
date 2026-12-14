@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR setHeroCar — diagnóstico (2 dic).
+Quién pone el auto héroe en la carrera real (no usa getPlayerCar).
+1) Todos los que llaman RacingApi.setHeroCar(Car) y setHeroCar(CarSetting).
+2) En RaceView.init: dónde copia el CarSetting al héroe (nitro/final/marchas
+   y si también copia las mejoras).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_setHeroCar.txt
+"""
+import os, re, glob
+
+BASE = "dec_totalfix/smali_classes2"
+
+print("=== 1) Quién llama setHeroCar ===")
+for f in glob.glob(BASE + "/**/*.smali", recursive=True):
+    with open(f, "r", encoding="utf-8", errors="replace") as fh:
+        txt = fh.read()
+    for m in re.finditer(r"setHeroCar\(Lcom/creativemobile/engine/game/Car;\)V|setHeroCar\(Lcom/creativemobile/engine/game/CarSetting;\)V", txt):
+        ini = txt.rfind("\n", 0, max(0, m.start() - 600)) + 1
+        fin = txt.find("\n", m.end() + 100)
+        print("---", f)
+        print(txt[ini:fin][:900])
+        print()
+
+print("=== 2) RaceView.init: copia del CarSetting al héroe ===")
+RV = BASE + "/com/creativemobile/engine/view/race/RaceView.smali"
+with open(RV, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+# buscar getNitroTime / setNitroDuration / setUpgrades en RaceView
+for m in re.finditer(r"getNitroTime\(\)I|setNitroDuration\(I\)V|setUpgrades\(\[I\)V|getHeroCarSetting", txt):
+    ini = txt.rfind("\n", 0, max(0, m.start() - 500)) + 1
+    fin = txt.find("\n", m.end() + 300)
+    print(txt[ini:fin][:1000])
+    print("-----")

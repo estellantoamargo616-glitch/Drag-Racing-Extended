@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Vuelca la curva de potencia COMPLETA (pares X,Y) de los autos que
+se le pidan, para comparar la FORMA entre un roto y uno que funciona.
+El maxY solo dice el pico; el nivel se asigna desde la curva base,
+asi que si la forma esta rota (plana, invertida, picos en X raro)
+el auto queda en nivel 1 aunque el maxY sea correcto.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_curva.txt Huayra_Ford Huayra_Spyder _R_ GTE_1600s
+  (sin argumentos: vuelca solo los sospechosos de siempre)
+"""
+import struct, subprocess, sys, os
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def parse(d, start, count):
+    out = []
+    o = start
+    for i in range(count):
+        name, o2 = utf(d, o)
+        _, o2 = utf(d, o2)
+        ints = struct.unpack_from('<10i', d, o2)
+        peso = ints[8]
+        o2 += 40
+        ng = struct.unpack_from('<i', d, o2)[0]; o2 += 4 + 4 * ng
+        nm = struct.unpack_from('<i', d, o2)[0]; o2 += 4
+        pts = []
+        for _ in range(nm):
+            x, y = struct.unpack_from('<ii', d, o2)
+            pts.append((x, y))
+            o2 += 8
+        out.append(dict(idx=i, name=name, peso=peso, marchas=ng, pts=pts))
+        o2 += 12 * 4 + 63
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        o2 += 20
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        o2 += 8 + 28 + 1 + 4
+        o = o2
+    return out
+
+def mostrar(a, origen):
+    pts = a['pts']
+    maxy = max(y for _, y in pts) if pts else 0
+    print(f"== {a['name']} [{origen} idx {a['idx']}] peso={a['peso']} marchas={a['marchas']} pts={len(pts)} maxY={maxy} ==")
+    for j, (x, y) in enumerate(pts):
+        bar = "#" * max(1, int(y / max(1, maxy) * 40)) if maxy else ""
+        print(f"  {j}: X={x:>6}  Y={y:>6}  {bar}")
+    print()
+
+filtros = [s.lower() for s in sys.argv[1:]] or [
+    "huayra_ford", "huayra_spyder", "_r_", "gte_1600s",
+    "gt_1966", "gt_red", "gt_cabrio", "gtb_s2",
+]
+
+d = open("dec_totalfix/assets/cars.bin", "rb").read()
+n = struct.unpack_from('<i', d, 8)[0]
+for a in parse(d, 12, n):
+    if any(f in a['name'].lower() for f in filtros):
+        mostrar(a, "cars.bin")
+
+tmp = "/tmp/cars_extra_diag.bin"
+r = subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", tmp],
+                   capture_output=True, text=True)
+if r.returncode == 0 and os.path.exists(tmp):
+    e = open(tmp, "rb").read()
+    if len(e) >= 4:
+        ne = struct.unpack_from('<i', e, 0)[0]
+        for a in parse(e, 4, ne):
+            if any(f in a['name'].lower() for f in filtros):
+                mostrar(a, "cars_extra.bin")

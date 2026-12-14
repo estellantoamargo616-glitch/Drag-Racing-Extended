@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+REPARAR NIVEL 1 (5 dic). Repara en lote los autos que quedaron en
+nivel 1 por un registro roto (diagnosticar_nivel1.txt dice cual campo).
+NO correr sin haber corrido antes el diagnostico y sin saber QUE esta
+roto en cada auto: este script solo aplica lo que dice la tabla LISTA.
+
+Acciones por auto (una por renglon de LISTA):
+  ("curva", nombre, hp)       - reescala los Y de la curva para que
+                                maxY quede en hp (mismo m, mismo largo
+                                de registro; NO sirve si maxY es 0).
+  ("curva_de", nombre, fuente, hp)
+                              - reemplaza la curva por la del auto
+                                'fuente' (de cars.bin), escalada a hp.
+                                Sirve cuando la curva esta en CERO.
+                                Cambia el largo del registro (se
+                                rearma el registro entero y se
+                                re-parsea el archivo).
+  ("marchas", nombre, [g1, g2, ...])
+                              - reemplaza las relaciones de marchas
+                                por la lista dada (sin el final: el
+                                final vive en dealer_gears.txt).
+                                Cambia el largo del registro si el
+                                numero de marchas cambia (se rearma
+                                y se re-parsea, igual que curva_de).
+  ("peso", nombre, kg)        - pone ints[8] (peso) en kg.
+  ("wheeld", nombre, valor)   - pone el diametro de rueda (fO+8).
+
+Donde se busca cada auto: primero en dec_totalfix/assets/cars.bin
+(horneados), si no esta ahi en /sdcard/addcars/cars_extra.bin
+(creados, se baja por adb y se vuelve a subir). Respaldos:
+  cars.bin.antes_reparar_nivel1 (solo si no existe) y
+  trabajo/respaldo_reparar_nivel1/cars_extra.bin (copia del telefono).
+Uso (desde la carpeta del proyecto):
+  1. Edita LISTA abajo con lo que diga el diagnostico.
+  2. python3 trabajo/reparar_nivel1.txt
+  3. bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+     (si algun auto reparado era creado, el juego lo relee de
+     cars_extra.bin al abrir; cierra el juego por completo antes.)
+  4. Verifica con: python3 trabajo/diagnosticar_nivel1.txt
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+RESPALDO_DIR = os.path.join(PROYECTO, "trabajo/respaldo_reparar_nivel1")
+EXTRA_TMP = "/tmp/cars_extra_nivel1.bin"
+
+# ---- EDITAR SEGUN EL DIAGNOSTICO ----
+# 5 dic 17:30: las CURVAS estan SANAS en todos (ver_curva.txt +
+# diagnosticar_nivel1.txt: Pronello 270-320, _R_ 720, XTR 888, formas
+# normales). NO aplicar ("curva", ...) a nadie: el bug de nivel 1 era
+# el dealer_gears.txt (mejoras ".0" descartadas), no el registro.
+# Lo unico roto en un registro son las MARCHAS del XTR en
+# cars_extra.bin: 5 marchas (3.815, 0.787, 0.1624, 0.0335, 0.0069,
+# progresion geometrica 0.206, absurda) en vez de las 7 buenas que ya
+# tiene en dealer_gears.txt (final 3.3395 + 3.15, 2.2775, 1.796,
+# 1.409, 1.103, 0.8735, 0.752). El XTR se creo con 7 marchas.
+# El dealer_gears MANDA en tuner/carrera, asi que el arreglo del
+# registro es para que el nivel del concesionario (que usa el
+# registro) tambien salga bien.
+LISTA = [
+    ("marchas", "XTR", [3.15, 2.2775002, 1.796, 1.4089999, 1.1029999, 0.8735, 0.752]),
+]
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def parse_rec(d, o):
+    try:
+        st = o
+        name, o = utf(d, o)
+        _, o = utf(d, o)
+        descEnd = o
+        ints = [struct.unpack_from('<i', d, descEnd + 4 * i)[0] for i in range(10)]
+        nO = descEnd + 40
+        n = struct.unpack_from('<i', d, nO)[0]
+        if n < 0 or n > 20:
+            return None
+        mO = nO + 4 + 4 * n
+        m = struct.unpack_from('<i', d, mO)[0]
+        if m < 0 or m > 200:
+            return None
+        cO = mO + 4
+        ys = [struct.unpack_from('<i', d, cO + 8 * i + 4)[0] for i in range(m)]
+        xs = [struct.unpack_from('<i', d, cO + 8 * i)[0] for i in range(m)]
+        fO = cO + 8 * m
+        end = fO + 111
+        _, end = utf(d, end)
+        _, end = utf(d, end)
+        _, end = utf(d, end)
+        end += 20
+        _, end = utf(d, end)
+        _, end = utf(d, end)
+        end += 8 + 28 + 1 + 4
+        return {"st": st, "end": end, "name": name, "descEnd": descEnd,
+                "ints": ints, "peso": ints[8], "n": n, "mO": mO, "m": m,
+                "cO": cO, "xs": xs, "ys": ys,
+                "maxY": max(ys) if ys else 0, "fO": fO}
+    except Exception:
+        return None
+
+def reparsear(d, hdr_off, rec_off):
+    """Re-parchea el indice nombre -> Rec caminando el archivo desde el
+    inicio. Devuelve el dict o None si el archivo quedo mal formado."""
+    n = struct.unpack_from('<i', d, hdr_off)[0]
+    regs = {}
+    o = rec_off
+    for _ in range(n):
+        r = parse_rec(d, o)
+        if r is None:
+            return None
+        regs[r["name"]] = r
+        o = r["end"]
+    if o != len(d):
+        return None
+    return regs
+
+def adb(*args):
+    try:
+        return subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    except FileNotFoundError:
+        class R:
+            returncode = 1
+            stdout = ""
+            stderr = "adb no encontrado"
+        return R()
+
+if not LISTA:
+    print("LISTA vacia: edita la tabla LISTA arriba con lo que diga el")
+    print("diagnostico (python3 trabajo/diagnosticar_nivel1.txt) y vuelve a correr.")
+    sys.exit(1)
+
+bak = CARSBIN + ".antes_reparar_nivel1"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+os.makedirs(RESPALDO_DIR, exist_ok=True)
+
+d_base = bytearray(open(CARSBIN, "rb").read())
+regs_base = reparsear(d_base, 8, 12)
+if regs_base is None:
+    print("ERROR: no se pudo parsear cars.bin"); sys.exit(1)
+print(f"cars.bin: {len(d_base)} B, {len(regs_base)} autos")
+
+d_extra, regs_extra = None, {}
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode == 0 and os.path.exists(EXTRA_TMP):
+    shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO_DIR, "cars_extra.bin"))
+    d_extra = bytearray(open(EXTRA_TMP, "rb").read())
+    regs_extra = reparsear(d_extra, 0, 4)
+    if regs_extra is None:
+        print("ERROR: no se pudo parsear cars_extra.bin"); sys.exit(1)
+    print(f"cars_extra.bin (telefono): {len(d_extra)} B, {len(regs_extra)} creados")
+else:
+    print("cars_extra.bin: no se pudo bajar (se reparan solo horneados)")
+
+toco_base = toco_extra = False
+for accion in LISTA:
+    tipo = accion[0]
+    nombre = accion[1]
+    if nombre in regs_base:
+        d, regs, donde, hdr, rec0 = d_base, regs_base, "cars.bin", 8, 12
+    elif nombre in regs_extra:
+        d, regs, donde, hdr, rec0 = d_extra, regs_extra, "cars_extra.bin", 0, 4
+    else:
+        print(f"ERROR: {nombre} no esta ni en cars.bin ni en cars_extra.bin"); sys.exit(1)
+    rec = regs[nombre]
+    if tipo == "curva":
+        hp = accion[2]
+        if rec["maxY"] == 0:
+            print(f"ERROR: {nombre} tiene la curva en CERO; reescalar no sirve.")
+            print(f"  Usa (\"curva_de\", \"{nombre}\", <fuente>, {hp}) en vez de (\"curva\", ...).")
+            sys.exit(1)
+        f = hp / rec["maxY"]
+        viejo_maxY = rec["maxY"]
+        nuevos_ys = []
+        for i in range(rec["m"]):
+            y_nuevo = int(round(rec["ys"][i] * f))
+            struct.pack_into('<i', d, rec["cO"] + 8 * i + 4, y_nuevo)
+            nuevos_ys.append(y_nuevo)
+        rec["ys"] = nuevos_ys
+        rec["maxY"] = max(nuevos_ys) if nuevos_ys else 0
+        print(f"  {nombre} ({donde}): curva maxY {viejo_maxY} -> {hp} (x{f:.4f})")
+        if donde == "cars.bin":
+            toco_base = True
+        else:
+            toco_extra = True
+    elif tipo == "curva_de":
+        fuente, hp = accion[2], accion[3]
+        if fuente not in regs_base:
+            print(f"ERROR: fuente de curva {fuente} no esta en cars.bin"); sys.exit(1)
+        fs = regs_base[fuente]
+        if fs["maxY"] == 0:
+            print(f"ERROR: la curva fuente {fuente} tambien esta en cero"); sys.exit(1)
+        k = hp / fs["maxY"]
+        nueva = b"".join(struct.pack('<ii', fs["xs"][i],
+                                     int(round(fs["ys"][i] * k)))
+                        for i in range(fs["m"]))
+        viejo_len = rec["end"] - rec["st"]
+        nuevo_rec = (bytes(d[rec["st"]:rec["mO"]]) + struct.pack('<i', fs["m"])
+                     + nueva + bytes(d[rec["fO"]:rec["end"]]))
+        d[rec["st"]:rec["end"]] = nuevo_rec
+        # El largo del registro cambio: re-parsear el archivo entero.
+        regs2 = reparsear(d, hdr, rec0)
+        if regs2 is None:
+            print(f"ERROR: el archivo {donde} quedo mal formado tras rearmar {nombre}")
+            sys.exit(1)
+        if donde == "cars.bin":
+            regs_base = regs2
+            toco_base = True
+        else:
+            regs_extra = regs2
+            toco_extra = True
+        print(f"  {nombre} ({donde}): curva reemplazada por la de {fuente} escalada a {hp} "
+              f"(m {rec['m']} -> {fs['m']}, registro {viejo_len} -> {len(nuevo_rec)} B)")
+    elif tipo == "marchas":
+        gears = accion[2]
+        if not gears or len(gears) > 20:
+            print(f"ERROR: lista de marchas invalida para {nombre}")
+            sys.exit(1)
+        viejo_n = rec["n"]
+        viejo_len = rec["end"] - rec["st"]
+        nO = rec["descEnd"] + 40
+        nuevo_rec = (bytes(d[rec["st"]:nO]) + struct.pack('<i', len(gears))
+                     + struct.pack('<%df' % len(gears), *gears)
+                     + bytes(d[rec["mO"]:rec["end"]]))
+        d[rec["st"]:rec["end"]] = nuevo_rec
+        # El largo del registro cambio: re-parsear el archivo entero.
+        regs2 = reparsear(d, hdr, rec0)
+        if regs2 is None:
+            print(f"ERROR: el archivo {donde} quedo mal formado tras rearmar {nombre}")
+            sys.exit(1)
+        if donde == "cars.bin":
+            regs_base = regs2
+            toco_base = True
+        else:
+            regs_extra = regs2
+            toco_extra = True
+        print(f"  {nombre} ({donde}): marchas {viejo_n} -> {len(gears)} "
+              f"(registro {viejo_len} -> {len(nuevo_rec)} B)")
+    elif tipo == "peso":
+        kg = accion[2]
+        viejo_peso = rec["peso"]
+        struct.pack_into('<i', d, rec["descEnd"] + 32, kg)
+        rec["peso"] = kg
+        rec["ints"][8] = kg
+        print(f"  {nombre} ({donde}): peso {viejo_peso} -> {kg} kg")
+        if donde == "cars.bin":
+            toco_base = True
+        else:
+            toco_extra = True
+    elif tipo == "wheeld":
+        v = accion[2]
+        struct.pack_into('<f', d, rec["fO"] + 8, v)
+        print(f"  {nombre} ({donde}): wheelD -> {v}")
+        if donde == "cars.bin":
+            toco_base = True
+        else:
+            toco_extra = True
+    else:
+        print(f"ERROR: accion desconocida {tipo}"); sys.exit(1)
+
+if toco_base:
+    open(CARSBIN, "wb").write(d_base)
+    print(f"cars.bin actualizado ({len(d_base)} B).")
+if toco_extra:
+    open(EXTRA_TMP, "wb").write(d_extra)
+    r = adb("push", EXTRA_TMP, "/sdcard/addcars/cars_extra.bin")
+    if r.returncode != 0:
+        print("ERROR: no se pudo subir cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+    print("cars_extra.bin actualizado en el telefono.")
+print("REPARACION LISTA.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Y verifica con: python3 trabajo/diagnosticar_nivel1.txt")

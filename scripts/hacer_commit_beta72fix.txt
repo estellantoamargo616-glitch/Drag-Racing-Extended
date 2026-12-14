@@ -1,0 +1,64 @@
+#!/bin/bash
+# Commit beta 7.2 fix (4 dic).
+# Respalda el estado actual (TotalFix estable, 129 autos) en
+# respaldo/beta-7.2-fix/:
+#  - el APK construido (Drag Racing Extended beta 7.2 fix.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Reemplaza a la beta 7.1 fix.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta72fix.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-7.2-fix"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 7.2 fix =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 7.2 fix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 7.2 fix.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 7.2 fix (4 dic 2026) - TotalFix estable, 129 autos.
+Reemplaza a la beta 7.1 fix. Base: beta 7.1 fix + fix getCarType.
+
+1) PANTALLA GRIS CON GENERADOS (15:11-15:24, RESUELTO).
+   - Sintoma: al entrar a carrera con CUALQUIER auto generado,
+     la pantalla se quedaba en gris. Solo generados; los
+     originales bien.
+   - CAUSA: DealerGears.getCarType tenia `if (!f.exists())
+     return -1;` ANTES de la busqueda de horneados. Como
+     /sdcard/addcars/cars_extra.bin NO existia (borrado con
+     las carpetas), devolvia -1 sin llegar a buscar el
+     horneado; getCarPreloaded(-1) tiraba
+     IndexOutOfBoundsException (ArrayList.get,
+     CarModelData.java:258).
+   - Parche inmediato: recrear cars_extra.bin vacio (4 B).
+   - FIX PERMANENTE (DealerGears.java): `if (f.exists())
+     { ...parseo... }` — si el archivo no existe, salta
+     directo a buscar el horneado por nombre en CarModelData.
+     Verificado borrando cars_extra.bin y entrando a carrera.
+   - REGLA (Melissa): nada critico fuera del APK por ningun
+     motivo.
+
+2) LO QUE YA TRAIA LA BETA 7.1 FIX (14:55).
+   - BUG LISTA DE MARCAS resuelto: logos de Pronello
+     (140x26) y Puma (68x100) horneados DENTRO del APK con
+     la formula processLogo (caber en 140x100 sin deformar).
+     Antes faltaban y la lista se veia como cuadricula de
+     numeros. Verificado borrando los de /sdcard/addlogo/.
+   - Jesko a 9 marchas (rango 3.0 -> 0.6452 partido en 9).
+   - Generador de 1 a 10 marchas.
+   - Regera horneado (129 autos, indice 128), a 1 marcha.
+   - Guarda nitro (Car.getPowerBonus() ya no divide entre
+     cero; DealerGears.setNitro minimo 1000 ms).
+   - Records mundiales: no se hace (servidor muerto).
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 7.2 FIX LISTO en $RESPALDO"
+ls -la "$RESPALDO"

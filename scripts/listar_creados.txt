@@ -1,0 +1,73 @@
+# Lista los autos creados (cars_extra.bin) del telefono.
+# Uso (en la terminal, desde la raiz del proyecto):
+#   python3 trabajo/listar_creados.txt [filtro]
+# Baja /sdcard/addcars/cars_extra.bin a trabajo/cars_extra.bin y lista:
+# indice, nombre interno y descripcion. Los VUHL quedan marcados.
+# (cars_extra.bin tiene el conteo en el offset 0 y los registros desde el
+#  offset 4, distinto de cars.bin.)
+import os, struct, subprocess, sys
+
+def run(cmd):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True)
+
+r = run('adb pull /sdcard/addcars/cars_extra.bin trabajo/cars_extra.bin')
+print(r.stdout.strip())
+OUT = "trabajo/cars_extra.bin"
+if not os.path.isfile(OUT):
+    print("No se pudo bajar /sdcard/addcars/cars_extra.bin")
+    sys.exit(1)
+print("cars_extra.bin bajado de /sdcard/addcars/")
+
+def le(b, p):
+    return struct.unpack_from('<i', b, p)[0]
+
+def utf(b, p):
+    n = struct.unpack_from('>H', b, p)[0]
+    return b[p+2:p+2+n].decode('utf-16-le', 'replace')
+
+def utf_end(b, p):
+    n = struct.unpack_from('>H', b, p)[0]
+    return p + 2 + n
+
+def rec_end(b, p):
+    name = utf(b, p)
+    p2 = utf_end(b, p)
+    desc = utf(b, p2)
+    desc_end = utf_end(b, p2)
+    nO = desc_end + 40
+    n = le(b, nO)
+    gO = nO + 4
+    mO = gO + 4 * n
+    m = le(b, mO)
+    cO = mO + 4
+    fO = cO + 8 * m
+    logoO = fO + 111
+    logo_end = utf_end(b, logoO)
+    c2 = utf_end(b, utf_end(b, logo_end))
+    w2 = utf_end(b, utf_end(b, c2 + 20))
+    sO = w2 + 8
+    end = sO + 28 + 1 + 4
+    return name, desc, end
+
+d = open(OUT, "rb").read()
+count = le(d, 0)
+filtro = sys.argv[1].lower() if len(sys.argv) > 1 else None
+print(f"\nTotal creados: {count} (archivo={len(d)} B)")
+print("-" * 70)
+p = 4
+for i in range(count):
+    if p >= len(d):
+        print(f"{i:3d} | (registro fuera del archivo en offset {p})")
+        break
+    try:
+        name, desc, end = rec_end(d, p)
+    except Exception as e:
+        print(f"{i:3d} | (error al leer en offset {p}: {e})")
+        break
+    if filtro is None or filtro in name.lower():
+        marca = "  <-- VUHL" if ("VUHL" in name.upper() or "05" in name) else ""
+        print(f"{i:3d} | {name} | {desc}{marca}")
+    p = end
+print("-" * 70)
+print("Fin de registros en offset", p, "de", len(d), "B")
+print("Listo.")

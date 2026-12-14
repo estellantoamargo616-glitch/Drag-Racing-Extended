@@ -1,0 +1,103 @@
+#!/bin/bash
+# Actualizar el respaldo beta 9.0 fix SOLO con el fix3 Lanczos-3
+# del GUARDAR del editor (sin blur al cambiar de tamano). Nada mas:
+#  - NO toca los datos del telefono (cars_extra.bin,
+#    dealer_gears.txt, sublogos.txt): quedan los del commit
+#    10:19 del 7 dic, SIN el Tushek creado despues.
+#  - NO reescribe cambios.txt: solo le agrega la seccion del fix3
+#    (y si ya esta, no la duplica).
+#  - El fix del recorrido (calcScroll) ya estaba en este respaldo
+#    desde ayer; el pre-vuelo verifica que SIGA presente, para no
+#    sobrescribir el respaldo con una build que lo haya perdido.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/actualizar_respaldo_90fix_fix3.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-9.0-fix"
+echo "== Actualizar respaldo beta 9.0 fix (solo fix3 Lanczos-3) =="
+# 0) pre-vuelo: el fix3 tiene que estar en dec_totalfix
+SMALI="dec_totalfix/smali_classes5/com/mod/CarEditor.smali"
+if [ ! -f "$SMALI.antes_guardar_fix3" ]; then
+  echo "ERROR: no existe $SMALI.antes_guardar_fix3 (respaldo del parche)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+for METODO in remuestrearLanczos lanczosResample lanczosK; do
+  if ! grep -q "$METODO" "$SMALI"; then
+    echo "ERROR: no se ve $METODO en CarEditor.smali."
+    echo "No se toca el respaldo. Revisa que el parche este instalado."
+    exit 1
+  fi
+done
+if grep -q "setFilterBitmap" "$SMALI"; then
+  echo "ERROR: CarEditor.smali todavia trae setFilterBitmap (bilineal viejo)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+echo "Pre-vuelo OK: fix3 Lanczos-3 presente en dec_totalfix"
+# 0b) pre-vuelo: el fix calcScroll tiene que SEGUIR presente
+SMALI2="dec_totalfix/smali_classes2/com/creativemobile/engine/view/BrandListView.smali"
+if ! grep -q "add-int/lit8 v0, v0, 0x2" "$SMALI2"; then
+  echo "ERROR: no se ve el fix de calcScroll (+2) en BrandListView.smali."
+  echo "No se toca el respaldo. Revisa que el parche siga instalado."
+  exit 1
+fi
+echo "Pre-vuelo OK: fix calcScroll sigue presente en dec_totalfix"
+# 1) construir el APK actual (por si no se construyo despues del parche)
+bash trabajo/construir-totalfix.txt
+# 1b) verificar que el APK construido trae el codigo nuevo, ANTES
+# de copiar nada al respaldo (misma comprobacion que se hizo el
+# 8 dic: tienen que salir lanczosK, lanczosResample y
+# remuestrearLanczos).
+if ! unzip -p Drag_racing_totalfix.apk 'classes*.dex' | strings | grep -qi lanczos; then
+  echo "ERROR: el APK construido no trae los metodos Lanczos."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+echo "APK verificado: trae los metodos Lanczos"
+# 2) copiar el APK con nombre de version (sobrescribe el anterior)
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 9.0 fix.apk") B"
+# 3) copiar dec_totalfix completo (sobrescribe el anterior)
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) datos del telefono: SIN TOCAR (quedan los del commit 10:19 del 7 dic)
+echo "Datos del telefono: SIN TOCAR (quedan los del commit 10:19, sin el Tushek)"
+# 5) agregar el fix3 a cambios.txt (sin reescribir lo demas; si ya
+# esta la seccion, no se duplica)
+if grep -q "FIX3 LANCZOS-3" "$RESPALDO/cambios.txt"; then
+  echo "cambios.txt: la seccion del fix3 ya estaba, no se duplica"
+else
+cat >> "$RESPALDO/cambios.txt" <<'EOF'
+
+ACTUALIZACION (8 dic) - SOLO FIX3 LANCZOS-3 DEL GUARDAR DEL
+EDITOR (sin blur al cambiar de tamano). Nada mas cambia en este
+respaldo: los datos del telefono quedan los del commit 10:19 del
+7 dic (sin el Tushek). El fix del recorrido (calcScroll) sigue
+adentro, verificado en el pre-vuelo.
+
+- Bug: al cambiar el tamano de un auto en el editor (mas grande o
+  mas chico), el PNG guardado quedaba algo borroso.
+- Causa: el GUARDAR remuestreaba con filtro bilineal
+  (Canvas.drawBitmap con Paint.setFilterBitmap) y el juego vuelve
+  a escalar el sprite al dibujarlo: doble remuestreo.
+- Fix (instalar_careditor_guardar_fix3.txt, marca
+  careditor_guardar_fix3): el transform del GUARDAR ahora usa
+  remuestrearLanczos (Lanczos-3 en Java puro: lanczosK +
+  lanczosResample), en vez del bilineal. El re-sellado de
+  pixelitos (reSellarBorde) queda intacto y sigue corriendo
+  despues del remuestreo. Respaldo
+  CarEditor.smali.antes_guardar_fix3 (14 clases).
+- Instalado 8 dic 09:21 (pre-vuelo OK, 14 clases), build
+  FIRMA_OK 09:24 (APK 52,043,753 B, mismo tamano que antes por
+  compresion), verificado por strings que los 3 metodos
+  (lanczosK, lanczosResample, remuestrearLanczos) estan en el
+  dex, install Success 09:27.
+- PENDIENTE verificar en juego: que al cambiar tamano se vea
+  nitido y que el GUARDAR siga funcionando.
+EOF
+echo "cambios.txt actualizado"
+fi
+echo "RESPALDO BETA 9.0 FIX ACTUALIZADO en $RESPALDO (solo fix3)"
+ls -la "$RESPALDO"

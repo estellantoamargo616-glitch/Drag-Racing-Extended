@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER RX8 FLOATS (7 dic 2026). Diagnostico: vuelca el registro del RX8
+en cars.bin como floats LE, desde el offset de marchas, para encontrar
+donde esta el 0.0069 que el CarBuilder leyo como ultima marcha (gN).
+
+Contexto: el RX8 tiene marchas [3.815, 2.26, 1.64, 1.259, 1.0, 0.787]
+y el Jetta (5 marchas, plantilla RX8) salio con
+[3.815, 0.787, 0.1624, 0.0335, 0.0069]. El smali vivo SI divide el
+exponente entre (marchas-1), asi que la formula esta bien; el problema
+es que gN se leyo como 0.0069 en vez de 0.787. Este volcado muestra que
+float hay en cada offset tras las marchas, para ver a que offset
+apunta gN y que t.n lo produciria.
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_rx8_floats.txt
+"""
+import struct
+
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+
+
+def le_int(d, o):
+    return struct.unpack_from("<i", d, o)[0]
+
+
+def le_float(d, o):
+    return struct.unpack_from("<f", d, o)[0]
+
+
+def read_utf(d, o):
+    n = ((d[o] & 0xFF) << 8) | (d[o + 1] & 0xFF)
+    o += 2
+    s = d[o:o + n].decode("utf-16-le", errors="replace")
+    return s, o + n
+
+
+def main():
+    d = open(CARS_BIN, "rb").read()
+    count = le_int(d, 8)
+    o = 12
+    target = None
+    for i in range(count):
+        rec_start = o
+        nm, o = read_utf(d, o)
+        _desc, o = read_utf(d, o)
+        o += 40
+        n_gear = le_int(d, o)
+        gear_off = o + 4
+        if nm == "Mazda_RX8":
+            target = (rec_start, gear_off, n_gear)
+            break
+        # saltar el resto del registro
+        o = gear_off + 4 * n_gear
+        m = le_int(d, o)
+        o += 4 + 8 * m
+        o += 48
+        o += 63
+        _lg, o = read_utf(d, o)
+        _e1, o = read_utf(d, o)
+        _e2, o = read_utf(d, o)
+        o += 20
+        _w1, o = read_utf(d, o)
+        _w2, o = read_utf(d, o)
+        o += 8
+        o += 28
+        o += 1
+        o += 4
+    if target is None:
+        print("ERROR: no se encontro Mazda_RX8")
+        return
+    rec_start, gear_off, n_gear = target
+    print("Mazda_RX8: rec en %d, marchas en %d, nGear=%d" % (
+        rec_start, gear_off, n_gear))
+    print("floats desde el offset de marchas (relativo a gO):")
+    for k in range(0, 40):
+        off = gear_off + 4 * k
+        f = le_float(d, off)
+        iv = le_int(d, off)
+        mark = ""
+        if abs(f - 0.0069) < 0.0005:
+            mark = "   <== 0.0069 AQUI"
+        if abs(f - 0.787) < 0.0005:
+            mark += "   <== 0.787 (6a del RX8)"
+        print("  gO+%3d (abs %5d): float=%12.6f  int=%d%s" % (
+            4 * k, off, f, iv, mark))
+    # que t.n apuntaria a cada offset como gN
+    print("si gN se lee en gO+4*(t.n-1):")
+    for tn in range(1, 16):
+        off = gear_off + 4 * (tn - 1)
+        print("  t.n=%2d -> gO+%3d float=%.6f" % (tn, 4 * (tn - 1), le_float(d, off)))
+
+
+if __name__ == "__main__":
+    main()

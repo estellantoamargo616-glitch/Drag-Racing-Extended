@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+COMMIT beta 4.0 — respaldo con nombre de la build actual.
+Guarda la build tal como está (APK + decodificado + parches) para poder
+rescatarla si el siguiente movimiento sale mal.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hacer_commit_beta04.txt
+"""
+import os, sys, shutil
+
+PROYECTO = os.getcwd()
+APK = "Drag_racing_totalfix.apk"
+DEC = "dec_totalfix"
+DEST = os.path.join("respaldo", "beta-4.0")
+
+if not os.path.exists(APK):
+    print("ERROR: no está", APK, "en", PROYECTO); sys.exit(1)
+if not os.path.isdir(DEC):
+    print("ERROR: no está", DEC, "en", PROYECTO); sys.exit(1)
+if os.path.exists(DEST):
+    print("ERROR: ya existe", DEST, "(no lo pises, usa otro nombre)"); sys.exit(1)
+
+print("== Commit beta 4.0 ==")
+os.makedirs(DEST)
+# 1) APK con nombre
+apk_dest = os.path.join(DEST, "Drag Racing Extended beta 4.0.apk")
+shutil.copy2(APK, apk_dest)
+print("  OK [APK]", os.path.getsize(apk_dest), "B")
+# 2) decodificado completo (para reconstruir o sacar archivos)
+dec_dest = os.path.join(DEST, "dec_totalfix")
+shutil.copytree(DEC, dec_dest)
+print("  OK [dec_totalfix]")
+# 3) changelog de esta versión
+cambios = """beta 4.0 — 2026-12-03
+================================
+Base: TotalFix (la estable). Continúa beta 3.0.
+
+Qué trae esta build (todo lo de beta 3.0 + lo nuevo):
+- HORNEADO (2 dic): cars.bin 112 -> 114 autos. MonteCarlo_SS_MX (idx 112)
+  y Golf_GTI_24 (idx 113). cars_extra.bin quedó vacío.
+- NITRO CALIBRADO PARA LOS 114 AUTOS: el editor web quedó en Offset (4,0)
+  (el Offset bueno, probado con el Hamann). Se corrigieron los nitros de
+  los 114 autos y ya caen todos en el escape en carrera.
+- CREADOR DE NITRO RECALIBRADO (4,0): WheelPicker$NitroView flameL() =
+  nitroX - 4, flameT() = nitroY, setFlame(l,t) = (l+4, t). Antes el +4
+  solo estaba en flameL y difería 4.0 de setFlame.
+- DESVÍO 50 CORREGIDO (3 dic): el editor guardaba el nitroX 50 px a la
+  derecha. Evidencia: al poner la flama justo en el escape, el editor
+  guardaba (-11, 94) pero en carrera el correcto es (-61, 93).
+  Corrección: flameL nitroX - 4 -> nitroX + 46, setFlame nitroX = l + 4
+  -> l - 46 (la Y no se toca). Confirmado: el Golf Clubsport regenerado
+  quedó perfecto con nitro (-58, 91) puesto desde el editor.
+- BASE_COUNT 112 -> 114 (DealerGears): getCarType() daba al primer creado
+  tipo 112 = Monte Carlo, y en carrera salía el Monte Carlo en vez del
+  creado. Ya da 114+ y no choca.
+- Golf Clubsport nitro final (-61, 93), confirmado en carrera.
+- Editor web de nitro v15 (Offset 4,0) y scripts _totalfix para creados
+  (buscar/fijar_nitro_creado_totalfix.txt, ruta /sdcard/addcars/).
+
+Archivos clave modificados / nuevos:
+- dec_totalfix/assets/cars.bin (114 autos, nitros calibrados)
+- smali_classes5/com/mod/WheelPicker$NitroView.smali (recal40 + desvio50)
+- smali_classes5/com/mod/DealerGears.smali (BASE_COUNT 114)
+- java/src/com/mod/DealerGears.java (BASE_COUNT 114)
+"""
+with open(os.path.join(DEST, "cambios.txt"), "w", encoding="utf-8") as f:
+    f.write(cambios)
+print("  OK [cambios.txt]")
+print("COMMIT beta 4.0 LISTO en:", DEST)
+print("Para rescatarla: instala el APK de esa carpeta, o reconstruye desde su dec_totalfix.")

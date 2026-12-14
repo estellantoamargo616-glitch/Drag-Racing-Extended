@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BOTONES DEL CONCESIONARIO — COMPRAR->CORRER, PROBAR->MEJORAS (2 dic).
+Renombra los botones del concesionario en CarLotView.setShopButtons():
+- COMPRAR ($4, recurso 0x7f0c00f1) -> "CORRER"
+- PROBAR ($6, recurso 0x7f0c033c) -> "MEJORAS"
+(LISTA $3 queda igual.)
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_botones_dealer.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: CarLotView.smali.antes_botones
+NOTA: esto solo renombra. El comportamiento de CORRER ($4) se parchea
+aparte en CarLotView$4 (patch_correr.txt); MEJORAS ($6) ya abre GenTuner
+para generados (patch_probar_tuner.txt).
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if '"CORRER"' in s and '"MEJORAS"' in s:
+    print("Ya aplicado (CORRER/MEJORAS presentes). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_botones")
+
+# --- COMPRAR ($4) -> CORRER ---
+A1 = """    const v2, 0x7f0c00f1
+
+    invoke-static {v2}, Lcom/creativemobile/engine/view/RacingSurfaceView;->getString(I)Ljava/lang/String;
+
+    move-result-object v2
+
+    new-instance v3, Lcom/creativemobile/engine/view/CarLotView$4;"""
+N1 = """    const-string v2, "CORRER"
+
+    new-instance v3, Lcom/creativemobile/engine/view/CarLotView$4;"""
+if A1 not in s:
+    print("ERROR: no encontré el botón COMPRAR ($4). Revisa el archivo.")
+    sys.exit(1)
+s = s.replace(A1, N1, 1)
+
+# --- PROBAR ($6) -> MEJORAS ---
+A2 = """    const p2, 0x7f0c033c
+
+    invoke-static {p2}, Lcom/creativemobile/engine/view/RacingSurfaceView;->getString(I)Ljava/lang/String;
+
+    move-result-object p2
+
+    new-instance v0, Lcom/creativemobile/engine/view/CarLotView$6;"""
+N2 = """    const-string p2, "MEJORAS"
+
+    new-instance v0, Lcom/creativemobile/engine/view/CarLotView$6;"""
+if A2 not in s:
+    print("ERROR: no encontré el botón PROBAR ($6). Revisa el archivo.")
+    sys.exit(1)
+s = s.replace(A2, N2, 1)
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [COMPRAR -> CORRER, PROBAR -> MEJORAS]")
+print("LISTO. Marca: cond_botones_dealer")
+print("Falta el comportamiento de CORRER ($4): súbeme CarLotView$4.smali.")

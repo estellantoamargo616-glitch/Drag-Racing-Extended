@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+REGERA A 1 MARCHA (4 dic).
+El Regera se creo con 3 marchas (minimo del sistema) pero en la
+realidad tiene UNA sola velocidad (direct drive). Este script deja
+su registro en dec_totalfix/assets/cars.bin con nGear=1, quedandose
+con la 1a marcha y quitando la 2a y 3a (8 bytes menos). El Regera es
+el ultimo registro (indice 128); aun asi el script reconstruye el
+archivo completo por seguridad. La relacion final NO se toca: queda
+para ajustarla en el tuner, que es lo unico que llevara el Regera
+ademas de las mejoras y el nitro.
+Despues: parche del tuner (patch_tuner_1marcha.txt), construir,
+instalar y probar en carrera.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/cambiar_regera_1marcha.txt
+"""
+import struct, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+BAK = CARSBIN + ".antes_regera_1marcha"
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+print("== Regera a 1 marcha ==")
+if not os.path.exists(BAK):
+    shutil.copy2(CARSBIN, BAK)
+    print("Respaldo cars.bin:", BAK)
+else:
+    print("Respaldo cars.bin ya existe:", BAK)
+
+d = open(CARSBIN, "rb").read()
+count = struct.unpack_from('<i', d, 8)[0]
+print(f"cars.bin: {len(d)} B, {count} autos")
+o = 12
+registros = []
+for i in range(count):
+    inicio = o
+    name, _ = utf(d, o)
+    fin = rec_end(d, o)
+    registros.append((name, inicio, fin))
+    o = fin
+if o != len(d):
+    print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d)}"); sys.exit(1)
+
+idx = None
+for i, (nm, _, _) in enumerate(registros):
+    if nm == "Regera":
+        idx = i
+        break
+if idx is None:
+    print("ERROR: no esta Regera en cars.bin"); sys.exit(1)
+nm, inicio, fin = registros[idx]
+print(f"Regera en indice {idx} (ultimo: {idx == count - 1})")
+
+# Offsets dentro del registro: nombre, desc, 40 B, nGear, marchas.
+o = inicio
+_, o = utf(d, o)
+_, o = utf(d, o)
+o += 40
+nGear = struct.unpack_from('<i', d, o)[0]
+gearOff = o + 4
+print(f"Marchas actuales: nGear={nGear}")
+if nGear != 3:
+    print(f"ERROR: se esperaban 3 marchas, hay {nGear}"); sys.exit(1)
+ratios = struct.unpack_from('<3f', d, gearOff)
+print(f"  ratios: 1a={ratios[0]}, 2a={ratios[1]}, 3a={ratios[2]}")
+print(f"  se queda la 1a ({ratios[0]}), se quitan 2a y 3a")
+
+# Nuevo registro: mismo contenido, nGear=1, solo la 1a marcha.
+nuevo_rec = d[inicio:gearOff - 4] + struct.pack('<i', 1) + d[gearOff:gearOff + 4] + d[gearOff + 12:fin]
+print(f"  registro: {fin - inicio} B -> {len(nuevo_rec)} B")
+registros[idx] = (nm, inicio, inicio + len(nuevo_rec))
+blob = b"".join(
+    nuevo_rec if nm2 == "Regera" else d[s:e]
+    for nm2, s, e in registros
+)
+nuevo = d[:12] + blob
+open(CARSBIN, "wb").write(nuevo)
+print(f"cars.bin ahora: {len(nuevo)} B, {count} autos")
+
+# Verificar re-leyendo.
+d2 = open(CARSBIN, "rb").read()
+count2 = struct.unpack_from('<i', d2, 8)[0]
+o = 12
+ok = False
+for i in range(count2):
+    inicio2 = o
+    name2, _ = utf(d2, o)
+    fin2 = rec_end(d2, o)
+    if name2 == "Regera":
+        o3 = inicio2
+        _, o3 = utf(d2, o3)
+        _, o3 = utf(d2, o3)
+        o3 += 40
+        ng2 = struct.unpack_from('<i', d2, o3)[0]
+        g1 = struct.unpack_from('<f', d2, o3 + 4)[0]
+        print(f"Verificado: Regera indice {i}, nGear={ng2}, 1a={g1}")
+        ok = (ng2 == 1)
+    o = fin2
+if o != len(d2):
+    print(f"ERROR: verificacion: parseo termino en {o}, archivo {len(d2)}"); sys.exit(1)
+if not ok:
+    print("ERROR: la verificacion fallo"); sys.exit(1)
+print("LISTO. Ahora: patch_tuner_1marcha.txt, construir e instalar.")

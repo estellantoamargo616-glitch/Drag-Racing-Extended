@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR BOTÓN NITRO — diagnóstico (2 dic).
+Busca en dec_totalfix dónde se decide mostrar el botón de nitro en carrera
+y dónde se lee la duración / nivel de nitro del auto.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_boton_nitro.txt
+"""
+import os, re, glob
+
+BASE = "dec_totalfix/smali_classes2"
+
+def buscar(patron, archivos):
+    hits = []
+    for f in archivos:
+        try:
+            with open(f, "r", encoding="utf-8", errors="replace") as fh:
+                txt = fh.read()
+        except Exception:
+            continue
+        for m in re.finditer(patron, txt, re.IGNORECASE):
+            # contexto: 3 líneas antes y 5 después
+            ini = txt.rfind("\n", 0, max(0, m.start() - 400)) + 1
+            fin = txt.find("\n", m.end() + 400)
+            if fin < 0:
+                fin = len(txt)
+            frag = txt[ini:fin]
+            hits.append((f, frag))
+    return hits
+
+# Archivos de carrera y auto
+candidatos = []
+for pat in ["**/RaceView*.smali", "**/Car.smali", "**/CarSetting*.smali",
+            "**/PlayerCarSetting*.smali", "**/Race*.smali",
+            "**/Nitro*.smali"]:
+    candidatos.extend(glob.glob(os.path.join(BASE, pat), recursive=True))
+
+print("Archivos revisados:", len(candidatos))
+for c in candidatos:
+    print(" -", c)
+
+print("\n=== getNitroDuration / setNitroDuration ===")
+for f, frag in buscar(r"getNitroDuration|setNitroDuration", candidatos):
+    print("\n---", f)
+    print(frag[:900])
+
+print("\n=== 'nitro' (botón / visibilidad) ===")
+for f, frag in buscar(r"nitro", candidatos):
+    # solo mostrar fragmentos que hablen de botón/visible
+    low = frag.lower()
+    if any(k in low for k in ["button", "visible", "visibility", "setvisible", "nitrobutton", "show"]):
+        print("\n---", f)
+        print(frag[:900])

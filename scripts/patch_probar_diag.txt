@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DIAGNÓSTICO PROBAR/MEJORAS (2 dic).
+Añade Toasts a CarLotView$6.click() para saber por qué no abre el tuner:
+- Toast "GEN:SI" / "GEN:NO" según isGenerated(nombre).
+- Toast "ERR:<mensaje>" si GenTuner.show() lanza excepción.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_probar_diag.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Pica MEJORAS con el Monte Carlo y dime qué Toast sale.
+Respaldo: CarLotView$6.smali.antes_diag
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView$6.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "GEN:SI" in s:
+    print("Ya aplicado (diagnóstico presente). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_diag")
+
+# --- Toast GEN:SI / GEN:NO después de isGenerated ---
+A1 = """    invoke-static {v1}, Lcom/mod/DealerGears;->isGenerated(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_probar"""
+N1 = """    invoke-static {v1}, Lcom/mod/DealerGears;->isGenerated(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-eqz v2, :gen_no
+
+    const-string v3, "GEN:SI"
+
+    goto :gen_toast
+
+    :gen_no
+    const-string v3, "GEN:NO"
+
+    :gen_toast
+    iget-object v4, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v4}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v4
+
+    invoke-interface {v4}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v4
+
+    const/4 v5, 0x1
+
+    invoke-static {v4, v3, v5}, Landroid/widget/Toast;->makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;
+
+    move-result-object v4
+
+    invoke-virtual {v4}, Landroid/widget/Toast;->show()V
+
+    if-eqz v2, :orig_probar"""
+if A1 not in s:
+    print("ERROR: no encontré el isGenerated (ancla 1). Revisa el archivo.")
+    sys.exit(1)
+s = s.replace(A1, N1, 1)
+
+# --- Toast ERR en el catch ---
+A2 = """    :catch_tuner
+    move-exception v3
+
+    goto :orig_probar"""
+N2 = """    :catch_tuner
+    move-exception v3
+
+    invoke-virtual {v3}, Ljava/lang/Exception;->toString()Ljava/lang/String;
+
+    move-result-object v3
+
+    iget-object v4, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v4}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v4
+
+    invoke-interface {v4}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v4
+
+    const/4 v5, 0x1
+
+    invoke-static {v4, v3, v5}, Landroid/widget/Toast;->makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;
+
+    move-result-object v4
+
+    invoke-virtual {v4}, Landroid/widget/Toast;->show()V
+
+    goto :orig_probar"""
+if A2 not in s:
+    print("ERROR: no encontré el :catch_tuner (ancla 2). Revisa el archivo.")
+    sys.exit(1)
+s = s.replace(A2, N2, 1)
+
+# El método tiene .locals 7 (v0-v6); el diagnóstico usa v3, v4, v5.
+# v5 es válido dentro de .locals 7.
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [diagnóstico Toast GEN:SI/NO + ERR]")
+print("LISTO. Marca: cond_probar_diag")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Pica MEJORAS y dime qué Toast sale (GEN:SI, GEN:NO o ERR:...).")

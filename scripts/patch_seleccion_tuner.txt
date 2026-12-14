@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SELECCION_TUNER — PlayerLayer.getSelectedCar() (2 dic).
+Al devolver el auto seleccionado (comprado o flotante), aplicarle las
+relaciones + nitro tuneados de DealerGears (al setting y a su Car).
+Esto hace que la CARRERA REAL use los valores guardados, aunque el
+auto esté comprado (el flotante solo cubría el caso "no comprado").
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_seleccion_tuner.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: PlayerLayer.smali.antes_sel_tuner
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/PlayerLayer.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "applyToSettingFull" in s:
+    print("Ya aplicado (applyToSettingFull presente). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_sel_tuner")
+
+ANCLA = """    :cond_2
+    return-object v2
+.end method"""
+
+NUEVO = """    :cond_2
+    # aplicar tuner (marchas + nitro) al seleccionado, comprado o flotante
+    if-eqz v2, :ret_sel
+
+    invoke-static {v2}, Lcom/mod/DealerGears;->applyToSettingFull(Ljava/lang/Object;)V
+
+    :ret_sel
+    return-object v2
+.end method"""
+
+if ANCLA not in s:
+    print("ERROR: no encontré el :cond_2 de getSelectedCar. Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(ANCLA, NUEVO, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [PlayerLayer.getSelectedCar -> aplicar tuner al devolver]")
+print("LISTO. Marca: cond_seleccion_tuner")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

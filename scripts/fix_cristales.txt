@@ -1,0 +1,65 @@
+# fix_cristales.txt
+# Deja transparentes los cristales de un .blend de Spyker (Assetto Corsa).
+# Uso: blender --background --python fix_cristales.txt -- <archivo.blend>
+# Si no se pasa archivo, usa Spyker_C8_Laviolette.blend en la misma carpeta.
+import bpy
+import os
+import sys
+
+argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+blend = argv[0] if argv else "Spyker_C8_Laviolette.blend"
+if not os.path.isabs(blend):
+    blend = os.path.join(os.getcwd(), blend)
+print("Abriendo:", blend)
+bpy.ops.wm.open_mainfile(filepath=blend)
+
+KEYS = ("glass", "window", "windshield", "windscreen", "cristal")
+
+def es_cristal(nombre):
+    n = nombre.lower()
+    return any(k in n for k in KEYS)
+
+def arreglar_material(mat):
+    if mat is None or not mat.use_nodes:
+        return False
+    try:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = 'BLENDED'
+        elif hasattr(mat, "blend_method"):
+            mat.blend_method = 'BLEND'
+    except Exception as e:
+        print("  no se pudo poner transparente:", mat.name, e)
+    for node in mat.node_tree.nodes:
+        if node.type == 'BSDF_PRINCIPLED':
+            for nombre, valor in (("Alpha", 0.18), ("Roughness", 0.05)):
+                if nombre in node.inputs:
+                    node.inputs[nombre].default_value = valor
+            for sock in node.inputs:
+                if "transmission" in sock.name.lower():
+                    sock.default_value = 1.0
+            if "Base Color" in node.inputs:
+                node.inputs["Base Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    return True
+
+mats = set()
+objs = []
+for obj in bpy.data.objects:
+    if obj.type == 'MESH' and es_cristal(obj.name):
+        objs.append(obj.name)
+        for slot in obj.material_slots:
+            if slot.material is not None:
+                mats.add(slot.material.name)
+for mat in bpy.data.materials:
+    if es_cristal(mat.name):
+        mats.add(mat.name)
+
+print("Meshes de cristal:", objs if objs else "NINGUNO por nombre")
+print("Materiales de cristal:", sorted(mats) if mats else "NINGUNO por nombre")
+for nombre in sorted(mats):
+    mat = bpy.data.materials[nombre]
+    ok = arreglar_material(mat)
+    print(("OK  " if ok else "SIN NODOS ") + nombre)
+
+bpy.ops.wm.save_mainfile(filepath=blend)
+print("GUARDADO:", blend)
+print("LISTO. Reabre el .blend en Blender y cambia a Material Preview (tecla Z).")

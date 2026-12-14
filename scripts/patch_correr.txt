@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+CORRER — CarLotView$4.click() (2 dic).
+Reemplaza TODO el flujo de compra por CORRER: deja el auto seleccionado
+(DealerGears.setSelectedIdx: Options SELECTED_CAR_IDX + PlayerDataVariables),
+pone el héroe en RacingApi y abre ModeSelectionView.
+NO compra, NO cobra, NO mete el auto a comprados/garage.
+El tipo posicional sale de DealerGears.getCarType(nombre) si es generado,
+o de car.getType() si es original.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_correr.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: CarLotView$4.smali.antes_correr
+"""
+import os, sys, shutil, re
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView$4.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "CORRER: dejar el auto seleccionado" in s:
+    print("Ya aplicado (CORRER presente). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_correr")
+
+NUEVO_CLICK = """.method public click()V
+    .locals 5
+
+    # --- CORRER: dejar el auto seleccionado y abrir la selección de modo ---
+    iget-object v0, p0, Lcom/creativemobile/engine/view/CarLotView$4;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v0}, Lcom/creativemobile/engine/view/CarLotView;->access$200(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/game/Car;
+
+    move-result-object v0
+
+    if-eqz v0, :done
+
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v1}, Lcom/mod/DealerGears;->isGenerated(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_type
+
+    invoke-static {v1}, Lcom/mod/DealerGears;->getCarType(Ljava/lang/String;)I
+
+    move-result v2
+
+    goto :have_type
+
+    :orig_type
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getType()I
+
+    move-result v2
+
+    :have_type
+    invoke-static {v2}, Lcom/mod/DealerGears;->setSelectedIdx(I)V
+
+    const-class v3, Lcom/creativemobile/DragRacing/api/RacingApi;
+
+    invoke-static {v3}, Lcm/common/gdx/app/App;->get(Ljava/lang/Class;)Ljava/lang/Object;
+
+    move-result-object v3
+
+    check-cast v3, Lcom/creativemobile/DragRacing/api/RacingApi;
+
+    invoke-virtual {v3, v0}, Lcom/creativemobile/DragRacing/api/RacingApi;->setHeroCar(Lcom/creativemobile/engine/game/Car;)V
+
+    new-instance v3, Lcom/creativemobile/engine/view/modeselection/ModeSelectionView;
+
+    invoke-direct {v3}, Lcom/creativemobile/engine/view/modeselection/ModeSelectionView;-><init>()V
+
+    iget-object v4, p0, Lcom/creativemobile/engine/view/CarLotView$4;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v4}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v4
+
+    const/4 v0, 0x0
+
+    invoke-interface {v4, v3, v0}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+
+    :done
+    return-void
+.end method"""
+
+# Reemplazar el método click() completo (desde .method public click hasta .end method)
+pat = re.compile(r"\.method public click\(\)V.*?\.end method", re.DOTALL)
+m = pat.search(s)
+if not m:
+    print("ERROR: no encontré el método click() en CarLotView$4.")
+    sys.exit(1)
+
+s = s[:m.start()] + NUEVO_CLICK + s[m.end():]
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [CarLotView$4.click -> CORRER]")
+print("LISTO. Marca: cond_correr")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

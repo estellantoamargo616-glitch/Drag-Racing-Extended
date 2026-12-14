@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR TUNER LEER REGISTRO (7 dic 2026). Bug del tuner de generados.
+
+BUG (Melissa 7 dic 09:28): al abrir el GenTuner de un generado SIN
+linea guardada en dealer_gears.txt, la primera marcha (en realidad
+la relacion final) se hereda bien, pero las marchas 2+ quedan hasta
+abajo (en minimo). Moviendo cada slider a mano se arregla (el
+guardado funciona). Al reabrir el tuner de un auto CON linea buena,
+los sliders salen bien ("salen bien, todo se queda ahi", Melissa
+7 dic 09:35). O sea: getGears/load() estan bien; el bug es SOLO en
+la lectura base de la primera apertura.
+
+CAUSA: DealerGears.readFromCar(Object car) lee la final con
+getFinalDrive() (funciona) y las marchas con getTransmissionNumbers()
+por reflexion sobre el Car vivo del concesionario — y ese metodo NO
+devuelve las marchas del generado (ceros). El REGISTRO en
+cars_extra.bin SI tiene las marchas correctas. Asi que saveFromCar
+guardaba una linea base mala ({final, 0, 0, ...}) y de ahi en
+adelante el tuner siempre leia esa linea mala.
+
+QUE HACE ESTE INSTALADOR (solo DealerGears.java, nada mas):
+  1) Metodo nuevo readGearsFromRecord(String name): parsea
+     /sdcard/addcars/cars_extra.bin, busca el registro por nombre
+     (exacto o normName, igual que saveToRecord) y devuelve sus
+     marchas (SIN la final, que no vive en el registro) o null.
+     Reusa el recorrido exacto de saveToRecord (leInt, readUtf).
+  2) readFromCar: la final sigue saliendo del Car vivo; el nombre
+     interno sale por getCarName() (publico, confirmado); las
+     marchas salen de readGearsFromRecord. Si el registro no se
+     puede leer o trae una marcha invalida (< 0.5, el minimo del
+     slider), se usa getTransmissionNumbers() como antes. Si todo
+     falla, null como antes.
+  3) saveFromCar: ademas de guardar la linea base cuando no hay,
+     REPARA las lineas malas ya guardadas: si la linea tiene una
+     marcha < 0.5 (imposible en un tuneo real, solo sale de la
+     linea base mala), la sobrescribe con una lectura fresca del
+     registro. Las lineas buenas NO se tocan. Asi los autos que ya
+     quedaron con ceros se arreglan solos al abrir el tuner.
+  4) Helper gearsValid(float[]): true si todas las marchas son
+     >= 0.5 (y no NaN).
+
+NO SE TOCA: GenTuner.smali, applyToCar/applyToSetting (las rutas de
+carrera no llaman a readFromCar/saveFromCar, solo el tuner), el
+formato del archivo dealer_gears.txt, ni el resto de DealerGears.
+
+REQUISITOS (pre-vuelo):
+  - trabajo/DealerGears.java (el que compilo instalar_dealergears.txt)
+    con readFromCar, saveFromCar, saveToRecord, leInt, readUtf y
+    normName tal como estan en la VM. Si los anclajes no cuadran, el
+    instalador aborta limpio SIN tocar nada.
+  - ~/Android/platforms/android-34/android.jar
+  - ~/Android/build-tools/34.0.0/d8 y baksmali en el PATH.
+Se compila SOLO DealerGears.java (javac + d8 + baksmali, patron
+instalar_dealergears.txt) y se instala DealerGears.smali en
+dec_totalfix/smali_classes5/com/mod/. Idempotente: correrlo dos
+veces no duplica nada (marca readGearsFromRecord).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_tuner_leer_registro.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+MARK = "tuner_leer_registro"
+BAK = ".antes_tuner_registro"
+SRC_JAVA = "trabajo/DealerGears.java"
+CLASES5_MOD = "dec_totalfix/smali_classes5/com/mod"
+
+MARKER_JAVA = "readGearsFromRecord"
+MARKER_SMALI = "readGearsFromRecord"
+
+# ------------------------------------------------------------------
+# Bloques Java nuevos / de reemplazo (texto exacto).
+# ------------------------------------------------------------------
+INSERT_ANCHOR = "    /** Lee final + marchas de un Car y las devuelve como {final, g1, ...}. */"
+
+NEW_METHODS = '''    /** Una marcha es valida si es >= 0.5 (minimo del slider del tuner).
+     *  Un 0.0 solo sale de la linea base mala (getTransmissionNumbers()
+     *  del Car vivo devuelve ceros); ningun tuneo real ni ningun
+     *  registro trae una marcha < 0.5. */
+    private static boolean gearsValid(float[] gears) {
+        if (gears == null) return false;
+        for (int i = 0; i < gears.length; i++) {
+            float g = gears[i];
+            if (Float.isNaN(g) || g < 0.5f) return false;
+        }
+        return true;
+    }
+
+    /** Lee las marchas de un generado DIRECTO de su registro en
+     *  cars_extra.bin (sin pasar por el Car vivo). El registro SI
+     *  tiene las marchas correctas; el Car del concesionario no las
+     *  devuelve por getTransmissionNumbers(). Devuelve solo las
+     *  marchas (SIN la final, que no vive en el registro) o null si
+     *  no se encuentra el auto o hay error. El recorrido del
+     *  registro es el mismo que saveToRecord. */
+    public static float[] readGearsFromRecord(String name) {
+        if (name == null) return null;
+        try {
+            java.io.File f = new java.io.File("/sdcard/addcars/cars_extra.bin");
+            if (!f.exists()) return null;
+            byte[] d = new byte[(int) f.length()];
+            java.io.FileInputStream fis = new java.io.FileInputStream(f);
+            int read = 0;
+            while (read < d.length) {
+                int n = fis.read(d, read, d.length - read);
+                if (n < 0) break;
+                read += n;
+            }
+            fis.close();
+            int count = leInt(d, 0);
+            int o = 4;
+            for (int i = 0; i < count; i++) {
+                String[] r = readUtf(d, o);
+                String nm = r[0];
+                o = Integer.parseInt(r[1]);
+                String[] d2 = readUtf(d, o);
+                o = Integer.parseInt(d2[1]);
+                o += 40;
+                int nGear = leInt(d, o);
+                int gearOff = o + 4;
+                if (nm.equals(name) || normName(nm).equals(normName(name))) {
+                    if (nGear <= 0 || nGear > 10) return null;
+                    float[] gears = new float[nGear];
+                    for (int g = 0; g < nGear; g++) {
+                        gears[g] = Float.intBitsToFloat(leInt(d, gearOff + g * 4));
+                    }
+                    return gears;
+                }
+                o = gearOff + 4 * nGear;
+                int m = leInt(d, o);
+                o += 4 + 8 * m;
+                o += 48;
+                o += 63;
+                String[] lg = readUtf(d, o);
+                o = Integer.parseInt(lg[1]);
+                String[] e1 = readUtf(d, o);
+                o = Integer.parseInt(e1[1]);
+                String[] e2 = readUtf(d, o);
+                o = Integer.parseInt(e2[1]);
+                o += 20;
+                String[] w1 = readUtf(d, o);
+                o = Integer.parseInt(w1[1]);
+                String[] w2 = readUtf(d, o);
+                o = Integer.parseInt(w2[1]);
+                o += 8;
+                o += 28;
+                o += 1;
+                o += 4;
+            }
+        } catch (Exception e) {
+            // sin registro
+        }
+        return null;
+    }
+
+'''
+
+READ_FROM_CAR_OLD = '''    /** Lee final + marchas de un Car y las devuelve como {final, g1, ...}. */
+    public static float[] readFromCar(Object car) {
+        if (car == null) return null;
+        try {
+            Class<?> c = car.getClass();
+            float fin = ((Float) c.getMethod("getFinalDrive").invoke(car)).floatValue();
+            float[] gears = (float[]) c.getMethod("getTransmissionNumbers").invoke(car);
+            if (gears == null) return null;
+            float[] out = new float[gears.length + 1];
+            out[0] = fin;
+            System.arraycopy(gears, 0, out, 1, gears.length);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }'''
+
+READ_FROM_CAR_NEW = '''    /** Lee final + marchas de un Car y las devuelve como {final, g1, ...}.
+     *  La final sale del Car vivo (getFinalDrive, funciona), pero las
+     *  marchas se leen DIRECTO del registro en cars_extra.bin
+     *  (readGearsFromRecord): el Car del concesionario NO devuelve sus
+     *  marchas por getTransmissionNumbers() (ceros), asi que la linea
+     *  base del tuner salia con las marchas 2+ en 0 (bug 7 dic 2026).
+     *  Si el registro no se puede leer o trae una marcha invalida
+     *  (< 0.5, el minimo del slider), se usa getTransmissionNumbers()
+     *  como antes. */
+    public static float[] readFromCar(Object car) {
+        if (car == null) return null;
+        try {
+            Class<?> c = car.getClass();
+            float fin = ((Float) c.getMethod("getFinalDrive").invoke(car)).floatValue();
+            float[] gears = null;
+            try {
+                String name = (String) c.getMethod("getCarName").invoke(car);
+                gears = readGearsFromRecord(name);
+            } catch (Exception e2) {
+                gears = null;
+            }
+            if (gears == null || gears.length == 0 || !gearsValid(gears)) {
+                gears = (float[]) c.getMethod("getTransmissionNumbers").invoke(car);
+            }
+            if (gears == null) return null;
+            float[] out = new float[gears.length + 1];
+            out[0] = fin;
+            System.arraycopy(gears, 0, out, 1, gears.length);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }'''
+
+SAVE_FROM_CAR_OLD = '''    /** Guarda las relaciones actuales de un Car SOLO si aún no hay guardadas
+     *  (línea base la primera vez que se abre el tuner para ese auto). */
+    public static void saveFromCar(Object car, String name) {
+        if (car == null || name == null) return;
+        if (getGears(name) != null) return;
+        float[] g = readFromCar(car);
+        if (g != null && g.length >= 2) setGears(name, g);
+    }'''
+
+SAVE_FROM_CAR_NEW = '''    /** Guarda las relaciones actuales de un Car SOLO si aún no hay guardadas
+     *  (línea base la primera vez que se abre el tuner para ese auto).
+     *  REPARACION (7 dic 2026): si la linea guardada trae una marcha
+     *  < 0.5 (imposible en un tuneo real — el slider no baja de 0.5 —,
+     *  solo sale de la linea base mala que leia getTransmissionNumbers()),
+     *  se sobrescribe con una lectura fresca del registro. Asi los autos
+     *  que ya quedaron con ceros se arreglan solos al abrir el tuner,
+     *  sin mover sliders a mano. Las lineas buenas no se tocan. */
+    public static void saveFromCar(Object car, String name) {
+        if (car == null || name == null) return;
+        float[] saved = getGears(name);
+        if (saved != null) {
+            if (saved.length >= 2 && !gearsValid(saved)) {
+                float[] fresh = readFromCar(car);
+                if (fresh != null && fresh.length >= 2 && gearsValid(fresh)) {
+                    setGears(name, fresh);
+                }
+            }
+            return;
+        }
+        float[] g = readFromCar(car);
+        if (g != null && g.length >= 2) setGears(name, g);
+    }'''
+
+
+# ------------------------------------------------------------------
+# Utilidades
+# ------------------------------------------------------------------
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada en este paso; lo ya hecho queda)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def contar(texto, aguja, que, exacto=None):
+    n = texto.count(aguja)
+    if exacto is not None and n != exacto:
+        fail("ancla %s: aparece %d veces (se esperaba %d)"
+             % (que, n, exacto))
+    if n == 0:
+        fail("ancla %s: no aparece (el archivo no es el esperado?)"
+             % que)
+    return n
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo general
+# ------------------------------------------------------------------
+def pre_vuelo_general():
+    print("== Pre-vuelo general ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    if not os.path.isfile(android_jar):
+        fail("no esta %s" % android_jar)
+    print("  OK [android.jar: %s]" % android_jar)
+    d8 = os.path.join(home, "Android/build-tools/34.0.0/d8")
+    if not os.path.isfile(d8):
+        fail("no esta %s (hace falta para el dex)" % d8)
+    print("  OK [d8: %s]" % d8)
+    if shutil.which("baksmali") is None:
+        fail("baksmali no esta en el PATH")
+    print("  OK [baksmali en el PATH]")
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo: DealerGears.java
+# ------------------------------------------------------------------
+def pre_vuelo_dealergears(ruta):
+    print("== Pre-vuelo: DealerGears.java (%s) ==" % ruta)
+    txt = read(ruta)
+    if MARKER_JAVA in txt:
+        fail("DealerGears.java ya trae %s (ya parcheado?)"
+             % MARKER_JAVA)
+    contar(txt, READ_FROM_CAR_OLD, "readFromCar", exacto=1)
+    contar(txt, SAVE_FROM_CAR_OLD, "saveFromCar", exacto=1)
+    contar(txt, "public static synchronized boolean saveToRecord",
+           "saveToRecord", exacto=1)
+    contar(txt, "private static int leInt(byte[] d, int o)",
+           "leInt", exacto=1)
+    contar(txt, "private static String[] readUtf(byte[] d, int o)",
+           "readUtf", exacto=1)
+    contar(txt, "private static String normName(String s)",
+           "normName", exacto=1)
+    contar(txt, "int gearOff = o + 4;", "gearOff", exacto=1)
+    print("  OK [readFromCar + saveFromCar + saveToRecord + "
+          "leInt + readUtf + normName]")
+
+
+# ------------------------------------------------------------------
+# Parchear DealerGears.java
+# ------------------------------------------------------------------
+def parchear_dealergears(ruta):
+    txt = read(ruta)
+    if MARKER_JAVA in txt:
+        print("  ya parcheado, no se toca nada")
+        return
+    # 1) insertar los metodos nuevos antes de readFromCar.
+    contar(txt, INSERT_ANCHOR, "ancla de insercion", exacto=1)
+    txt = txt.replace(INSERT_ANCHOR, NEW_METHODS + INSERT_ANCHOR, 1)
+    # 2) reemplazar readFromCar y saveFromCar.
+    contar(txt, READ_FROM_CAR_OLD, "readFromCar", exacto=1)
+    txt = txt.replace(READ_FROM_CAR_OLD, READ_FROM_CAR_NEW, 1)
+    contar(txt, SAVE_FROM_CAR_OLD, "saveFromCar", exacto=1)
+    txt = txt.replace(SAVE_FROM_CAR_OLD, SAVE_FROM_CAR_NEW, 1)
+    if MARKER_JAVA not in txt:
+        fail("el parche no dejo el marcador en DealerGears.java")
+    backup(ruta, BAK)
+    write(ruta, txt)
+    print("  OK [DealerGears.java: readGearsFromRecord + "
+          "gearsValid + readFromCar + saveFromCar]")
+
+
+# ------------------------------------------------------------------
+# Estado instalado
+# ------------------------------------------------------------------
+def estado():
+    java_p = False
+    smali_ok = False
+    if os.path.exists(SRC_JAVA):
+        java_p = MARKER_JAVA in read(SRC_JAVA)
+    sm = os.path.join(CLASES5_MOD, "DealerGears.smali")
+    if os.path.exists(sm):
+        smali_ok = MARKER_SMALI in read(sm)
+    return java_p, smali_ok
+
+
+# ------------------------------------------------------------------
+# Compilar e instalar DealerGears
+# ------------------------------------------------------------------
+def compilar_e_instalar():
+    print("== Compilar e instalar DealerGears ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    d8 = os.path.join(home, "Android/build-tools/34.0.0/d8")
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    os.makedirs("java/out", exist_ok=True)
+    os.makedirs("java/dex", exist_ok=True)
+    shutil.copy2(SRC_JAVA, "java/src/com/mod/DealerGears.java")
+    # Limpiar intermedios viejos de ESTA clase.
+    for pat in ("java/out/com/mod/DealerGears*.class",
+                "java/smali/com/mod/DealerGears.smali"):
+        for viejo in glob.glob(pat):
+            os.remove(viejo)
+    # DealerGears.java es Java pura (sin refs android ni a otras
+    # clases del mod): compila solo, sin stubs. El -cp android.jar
+    # es el mismo que usa instalar_dealergears.txt.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-cp", android_jar,
+         "-d", "java/out", "java/src/com/mod/DealerGears.java"],
+        "javac DealerGears")
+    clases = sorted(glob.glob("java/out/com/mod/DealerGears*.class"))
+    print("  clases:", len(clases),
+          [os.path.basename(c) for c in clases])
+    if not any(os.path.basename(c) == "DealerGears.class"
+               for c in clases):
+        fail("javac no produjo DealerGears.class")
+    run([d8, "--release", "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    sm = "java/smali/com/mod/DealerGears.smali"
+    if not os.path.exists(sm):
+        fail("baksmali no produjo DealerGears.smali")
+    s = read(sm)
+    for need in (MARKER_SMALI, "gearsValid", "cars_extra.bin",
+                 ".class public Lcom/mod/DealerGears;"):
+        if need not in s:
+            fail("DealerGears.smali no trae %s" % need)
+    if "Landroid/" in s:
+        fail("DealerGears.smali trae referencias android.* (el Java "
+             "deberia compilar sin android.jar)")
+    print("  OK [smali: DealerGears (leer registro), %d clases]"
+          % len(clases))
+    os.makedirs(CLASES5_MOD, exist_ok=True)
+    dst = os.path.join(CLASES5_MOD, "DealerGears.smali")
+    if os.path.exists(dst):
+        if read(dst) == s:
+            print("  ya instalado e identico:", dst)
+        else:
+            backup(dst, BAK)
+            shutil.copy2(sm, dst)
+            print("  instalado:", dst)
+    else:
+        shutil.copy2(sm, dst)
+        print("  instalado:", dst)
+    # Quitar DealerGears$*.smali que esta version YA NO PRODUCE
+    # (por si una anterior tenia inner classes).
+    for viejo in sorted(glob.glob(os.path.join(
+            CLASES5_MOD, "DealerGears$*.smali"))):
+        backup(viejo, BAK)
+        os.remove(viejo)
+        print("  quitado (ya no se produce):", viejo)
+
+
+# ------------------------------------------------------------------
+# Main
+# ------------------------------------------------------------------
+def main():
+    print("== Instalar tuner leer registro ==")
+    pre_vuelo_general()
+    if not os.path.exists(SRC_JAVA):
+        fail("no está %s (baja DealerGears.java a trabajo/)"
+             % SRC_JAVA)
+    java_p, smali_ok = estado()
+    print("Estado instalado: DealerGears.java=%s "
+          "DealerGears.smali=%s" % (java_p, smali_ok))
+    if java_p and smali_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        return
+    if not java_p:
+        pre_vuelo_dealergears(SRC_JAVA)
+        parchear_dealergears(SRC_JAVA)
+    else:
+        print("  (Java ya parcheado; solo falta compilar e instalar)")
+    compilar_e_instalar()
+    # Verificacion final sobre lo INSTALADO.
+    java_p2, smali_ok2 = estado()
+    if not java_p2:
+        fail("verificacion final: DealerGears.java no quedo "
+             "parcheado (leer registro)")
+    if not smali_ok2:
+        fail("verificacion final: DealerGears.smali no quedo "
+             "instalado")
+    print("LISTO. Marca: " + MARK)
+    print("  Siguiente: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

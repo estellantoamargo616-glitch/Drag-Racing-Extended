@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FLOTANTE — PlayerLayer.getSelectedCar() (2 dic).
+Si el auto seleccionado NO está en la lista de comprados (owned),
+crea un PlayerCarSetting FLOTANTE al vuelo (Car + tipo posicional)
+para que la carrera lo use sin meter el auto al garage.
+Es el mismo mecanismo del parche 5 de MEJORAS SIN GARAGE (ext10),
+adaptado a TotalFix (sin DealerUpgrades): además aplica las relaciones
+tuneadas de DealerGears al Car del flotante y fuerza el carType
+posicional con setCarType().
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_flotante.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: PlayerLayer.smali.antes_flotante
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/PlayerLayer.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+if "FLOTANTE" in s:
+    print("Ya aplicado (FLOTANTE presente). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_flotante")
+
+ANCLA = """    :cond_1
+    const/4 v2, 0x0
+
+    .line 140
+    :goto_0"""
+
+NUEVO = """    :cond_1
+    # --- FLOTANTE: el seleccionado no está en comprados; crearlo al vuelo ---
+    const-class v1, Lcom/creativemobile/DragRacing/api/CarModelData;
+
+    invoke-static {v1}, Lcm/common/gdx/app/App;->get(Ljava/lang/Class;)Ljava/lang/Object;
+
+    move-result-object v1
+
+    check-cast v1, Lcom/creativemobile/DragRacing/api/CarModelData;
+
+    invoke-virtual {v1, v0}, Lcom/creativemobile/DragRacing/api/CarModelData;->getCarPreloaded(I)Lcom/creativemobile/engine/game/Car;
+
+    move-result-object v1
+
+    if-eqz v1, :cond_1_null
+
+    new-instance v2, Lcom/creativemobile/engine/game/PlayerCarSetting;
+
+    invoke-direct {v2, v1, v0}, Lcom/creativemobile/engine/game/PlayerCarSetting;-><init>(Lcom/creativemobile/engine/game/Car;I)V
+
+    invoke-virtual {v2, v0}, Lcom/creativemobile/engine/game/PlayerCarSetting;->setCarType(I)V
+
+    invoke-virtual {v1}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-static {v1, v3}, Lcom/mod/DealerGears;->applyToCar(Ljava/lang/Object;Ljava/lang/String;)V
+
+    goto :goto_0
+
+    :cond_1_null
+    const/4 v2, 0x0
+
+    .line 140
+    :goto_0"""
+
+if ANCLA not in s:
+    print("ERROR: no encontré el :cond_1 de getSelectedCar. Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(ANCLA, NUEVO, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [PlayerLayer.getSelectedCar -> flotante]")
+print("LISTO. Marca: cond_flotante")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

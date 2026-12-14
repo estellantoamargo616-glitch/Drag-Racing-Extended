@@ -1,0 +1,100 @@
+#!/bin/bash
+# Commit beta RegeraFix (4 dic).
+# Respalda el estado actual (TotalFix estable, 129 autos) en
+# respaldo/beta-RegeraFix/:
+#  - el APK construido (Drag Racing Extended beta RegeraFix.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_reggerafix.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-RegeraFix"
+mkdir -p "$RESPALDO"
+echo "== Commit beta RegeraFix =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta RegeraFix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta RegeraFix.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta RegeraFix (4 dic 2026) - TotalFix estable, 129 autos.
+Base: beta 6.2 + Regera horneado + arreglo del tuner + guarda nitro.
+
+1) KOENIGSEGG REGERA HORNEADO (10:41, verificado en juego 10:44).
+   - cars.bin 128 -> 129 autos (55,074 B), Regera indice 128,
+     cars_extra.bin vacio. Respaldo cars.bin.antes_hornear_regera
+     + trabajo/respaldo_horneado_regera/.
+   - DealerGears.BASE_COUNT 128 -> 129; "Regera" en
+     BAKED_GENERATED (19 horneados).
+   - HIPOTESIS DE MELISSA CONFIRMADA: 128 NO es el tope. El
+     desbordamiento de byte con signo no se dio en el tipo 128
+     (el crash Index -127 fue solo del tipo 129).
+
+2) REGERA A 1 MARCHA (direct drive, como el real).
+   - Registro en cars.bin: 3 -> 1 marchas (se quedo la 1a, 3.0),
+     cars.bin 55,066 B. Respaldo cars.bin.antes_regera_1marcha.
+   - Parche GenTuner: salta el slider de marcha cuando
+     tunerGears mide 2 (final + 1 marcha).
+   - La linea guardada en dealer_gears.txt manda sobre el
+     registro: se corrigio a Regera:3.4444,3.0 y luego a
+     Regera:0.91,3.0 (final 0.91 = total 2.73 real).
+   - Hay que cerrar el juego por completo y reabrirlo para que
+     relea dealer_gears.txt (queda en memoria).
+
+3) TUNER: MARCHAS Y FINAL AHORA SI SE REFLEJAN (10:24-10:38).
+   - El tuner guardaba las marchas pero la carrera armaba un
+     heroe fresco con las marchas base; el parche RaceView.init
+     del 2 dic solo aplicaba mejoras, nunca marchas.
+   - Fix patch_raceview_marchas.txt: en RaceView.init, tras
+     applyUpgradesToCar, llama a DealerGears.applyToCar(heroe,
+     nombre) = final + marchas + nitro. Para originales no hay
+     linea y no hace nada. Verificado en juego 10:38 por
+     Melissa: funciona en cualquier auto (VUHL incluido).
+
+4) BUG NITRO DEL REGERA (10:54-11:17, RESUELTO).
+   - Al tocar el nitro la carrera terminaba con YOU WIN en
+     04.362; sin nitro no se rompia; solo el Regera.
+   - CAUSA RAIZ: Regera#nitro:0 con mejoras 6,6,6,6,6,6.
+     Car.getPowerBonus() es efectos[2] * 3000 / nitroTime; con
+     nitroTime 0 la potencia se va al infinito al prender el
+     nitro y la distancia salta a la meta. La teoria de la
+     relacion total quedo REFUTADA (final 0.91 no lo arreglo).
+   - FIX: Regera#nitro:3000 (3 s, lo normal del juego).
+     Verificado en juego 11:17: "si era eso, se arreglo".
+
+5) GUARDA NITRO (11:20-11:23, INSTALADA).
+   - patch_nitro_guard.txt: Car.getPowerBonus() ya no divide
+     entre cero; si nitroTime es 0 usa 3000 ms. Vale para TODOS
+     los autos, venga el 0 de donde venga. Respaldo
+     Car.smali.antes_nitroguard.
+   - DealerGears.setNitro ya no guarda menos de 1000 ms
+     (minimo 1 s; el nitro se apaga bajando la mejora, no con
+     duracion 0).
+   - La guarda va DENTRO del APK, asi que sobrevive a
+     desinstalar y reinstalar. Advertencia: un APK viejo
+     (beta 6.2 o anterior) NO trae la guarda.
+
+6) PENDIENTES (no van en este commit):
+   - Jesko 9 velocidades: meter las 9 relaciones LST reales
+     (4.72, 3.6441, 2.8744, 2.25, 1.7371, 1.3702, 1.0783,
+     0.8325, 0.6566) a Jesko_Attack y Jesko_Absolut, y extender
+     el generador a 10 marchas (etiqueta, validacion CarForm$5
+     y tope CarBuilder).
+   - WorldRecordManager: el arreglo de records mundiales es
+     [2][2][10][120]; los horneados con indice >= 120
+     (GT_1966 123, GTE_1600s 124, GTB_S2 125, GT_Red 126,
+     GT_Cabrio 127, Regera 128) tiran una excepcion atrapada
+     al final de cada carrera. No rompe nada ni se pierde la
+     carrera; solo no les registra record y ensucia el log.
+     El marcador en linea esta muerto de todos modos.
+     Falta el parche guarda (si tipo >= 120, no es record).
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA RegeraFix LISTO en $RESPALDO"
+ls -la "$RESPALDO"

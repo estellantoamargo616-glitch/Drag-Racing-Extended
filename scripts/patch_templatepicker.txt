@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH PLANTILLA MANUAL — hace que pickTemplate y pickCamionTemplate
+revisen TemplatePicker.manualTemplate primero.
+PROBLEMA: la plantilla es automatica por peso y potencia y no habia
+forma de forzar una en especifico (ej. el Koenigsegg Agera para el
+Jesko Absolut). La plantilla te da solo las opciones del tamano mas
+aproximado.
+SOLUCIÓN: al inicio de pickTemplate y de pickCamionTemplate, si
+TemplatePicker.manualTemplate esta puesto (no null), se devuelve
+directo, sin buscar por peso/potencia. Si esta en null, se sigue el
+comportamiento automatico de siempre.
+Requiere: TemplatePicker.smali instalado (instalar_templatepicker.txt).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_templatepicker.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil
+
+F = "dec_totalfix/smali_classes5/com/mod/CarForm.smali"
+if not os.path.exists(F):
+    print("ERROR: no está", F); sys.exit(1)
+
+with open(F, encoding="utf-8") as f:
+    src = f.read()
+
+# Respaldo
+bak = F + ".antes_templatepicker"
+if not os.path.exists(bak):
+    shutil.copy2(F, bak)
+    print("  respaldo:", bak)
+
+# El chequeo a insertar (usa v0, que aun no tiene nada al inicio del metodo;
+# si la manual es null, se cae al codigo normal que reescribe v0).
+CHECK = (
+    "    # --- plantilla manual (TemplatePicker) ---\n"
+    "    sget-object v0, Lcom/mod/TemplatePicker;->manualTemplate:Ljava/lang/String;\n"
+    "    if-eqz v0, :tpl_manual_cont\n"
+    "    return-object v0\n"
+    "    :tpl_manual_cont\n"
+)
+
+def patch_method(src, signature, tag):
+    # Busca el .method y su .locals, inserta el chequeo justo despues.
+    idx = src.find(signature)
+    if idx < 0:
+        print("ERROR: no se encontró", tag); sys.exit(1)
+    # Encuentra el .locals que sigue a ese .method
+    loc = src.find(".locals", idx)
+    if loc < 0:
+        print("ERROR: no hay .locals en", tag); sys.exit(1)
+    # Fin de la linea .locals
+    eol = src.find("\n", loc)
+    if eol < 0:
+        print("ERROR: .locals sin fin de linea en", tag); sys.exit(1)
+    # No duplicar si ya esta aplicado
+    if "TemplatePicker;->manualTemplate" in src[idx:idx+2000]:
+        print("  ya estaba aplicado en", tag, "(se salta)")
+        return src
+    src = src[:eol+1] + CHECK + src[eol+1:]
+    print("  OK [", tag, "]")
+    return src
+
+src = patch_method(src,
+    ".method static pickCamionTemplate([BIF[I)Ljava/lang/String;",
+    "pickCamionTemplate")
+src = patch_method(src,
+    ".method static pickTemplate([BIF[IZ)Ljava/lang/String;",
+    "pickTemplate")
+
+with open(F, "w", encoding="utf-8") as f:
+    f.write(src)
+print("PATCH PLANTILLA MANUAL LISTO.")
+print("Ahora falta el boton 'Elegir plantilla...' en el formulario (CarForm).")

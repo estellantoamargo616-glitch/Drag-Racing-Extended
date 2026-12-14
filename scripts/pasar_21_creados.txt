@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# pasar_21_creados.txt - pasa los 21 autos del inventario como CREADOS
+# al telefono actual (TotalFix, 110 originales), SIN hornear.
+#   - Registros: copia en crudo desde los cars.bin de respaldo.
+#   - Imagenes: _Detail/_Disk/_Disk_b (+<nombre>.png si existe) a
+#     /sdcard/addcars/assets/ (ahi las busca el concesionario; en la
+#     carpeta general /sdcard/addcars/ NO aparecen. AddAssets solo
+#     cubre logos y algunas vistas, no las imagenes del
+#     concesionario).
+#   - Logos: solo los de marcas nuevas (VUHL, Mastretta, Pronello,
+#     Puma) a /sdcard/addlogo/; los que ya trae el APK actual
+#     (Chevrolet, VW, Koenigsegg) NO se pasan.
+#   - NO toca cars.bin, dec_totalfix ni el APK. Solo
+#     /sdcard/addcars/ y /sdcard/addlogo/ del telefono.
+#   - Respaldo primero: baja /sdcard/addcars/ y /sdcard/addlogo/
+#     a trabajo/respaldo_push_21/<fecha>/.
+#   - Si el telefono ya tiene creados (cars_extra.bin), los conserva
+#     y solo agrega los 21 que falten (por nombre interno).
+#   - La curva se copia TAL CUAL (Melissa: es solo las mejoras
+#     instaladas; cero = sin mejoras, no se toca).
+# Requisito: el juego cerrado por completo antes de correrlo. Si el
+# proceso quedo en segundo plano (Android lo deja cacheado aunque la
+# app se haya cerrado hace rato), el script lo cierra con force-stop
+# (no desinstala nada, solo cierra la app) y sigue.
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/pasar_21_creados.txt
+import datetime
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+TMP = "/tmp/pasar_21"
+STAGE = os.path.join(ROOT, "trabajo", "pasar_21")
+os.makedirs(TMP, exist_ok=True)
+os.makedirs(STAGE, exist_ok=True)
+
+SRC_A_BIN = os.path.join(ROOT, "respaldo", "beta-7.2-fix", "dec_totalfix",
+                         "assets", "cars.bin")
+SRC_B_BIN = os.path.join(ROOT, "respaldo", "beta-0.1", "dec_totalfix",
+                         "assets", "cars.bin")
+SRC_A_BASE = os.path.join(ROOT, "respaldo", "beta-7.2-fix", "dec_totalfix")
+SRC_B_BASE = os.path.join(ROOT, "respaldo", "beta-0.1", "dec_totalfix")
+APK_ACTUAL_LOGOS = os.path.join(ROOT, "dec_totalfix", "assets",
+                                "graphics", "logos")
+
+# (nombre interno, fuente) - 19 de beta 7.2 fix. Los 2 de beta 0.1
+# (VUHL_05 y Mastretta_MXT) los borro Melissa el 9 dic porque salian
+# grandotes; NO se vuelven a agregar.
+TARGETS = [
+    ("MonteCarlo_SS_MX", "A"), ("Golf_GTI_24", "A"),
+    ("Jesko_Attack", "A"), ("Jesko_Absolut", "A"),
+    ("CCGT", "A"), ("One_1", "A"), ("Golf_GTI_Mk1", "A"),
+    ("Vuhl_05_RR", "A"), ("MXT_Carbon", "A"),
+    ("Huayra_Ford", "A"), ("Huayra_Ford_A", "A"),
+    ("Huayra_Spyder", "A"), ("Huayra_Spyder_A", "A"),
+    ("GT_1966", "A"), ("GTE_1600s", "A"), ("GTB_S2", "A"),
+    ("GT_Red", "A"), ("GT_Cabrio", "A"), ("Regera", "A"),
+]
+ESPERADO_A = [n for n, f in TARGETS if f == "A"]
+ESPERADO_B = [n for n, f in TARGETS if f == "B"]
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    start = o
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return {'name': name, 'desc': desc, 'logo': logo,
+            'start': start, 'end': o}
+
+
+def parse_bin(data, count_off, rec_off):
+    count = struct.unpack_from('<I', data, count_off)[0]
+    recs = []
+    raws = []
+    o = rec_off
+    for _ in range(count):
+        r = parse_record(data, o)
+        recs.append(r)
+        raws.append(data[r['start']:r['end']])
+        o = r['end']
+    return count, recs, raws
+
+
+def adb(*args):
+    p = subprocess.run(["adb"] + list(args), capture_output=True,
+                       text=True, timeout=180)
+    return p.stdout.strip(), p.stderr.strip(), p.returncode
+
+
+def fail(msg):
+    print(f"ERROR: {msg}")
+    print("No se toco el telefono.")
+    sys.exit(1)
+
+
+print(f"== Pasar {len(TARGETS)} autos como creados (sin hornear) ==")
+
+# 0) pre-vuelo: fuentes y lista exacta
+#    (la fuente B solo se revisa si todavia hay objetivos de ella)
+fuentes = [(SRC_A_BIN, ESPERADO_A, 129)]
+if ESPERADO_B:
+    fuentes.append((SRC_B_BIN, ESPERADO_B, 112))
+for path, esperado, total in fuentes:
+    if not os.path.exists(path):
+        fail(f"no existe {path}")
+    data = open(path, 'rb').read()
+    count, recs, _ = parse_bin(data, 8, 12)
+    if count != total:
+        fail(f"{path}: tiene {count} autos, se esperaban {total}")
+    got = [r['name'] for r in recs[110:]]
+    if got != esperado:
+        fail(f"{path}: los idx>=110 no son los esperados.\n"
+             f"  esperados: {esperado}\n  encontrados: {got}")
+    print(f"Pre-vuelo OK: {path} ({count} autos, "
+          f"{len(esperado)} objetivo)")
+
+data_a = open(SRC_A_BIN, 'rb').read()
+_, recs_a, raws_a = parse_bin(data_a, 8, 12)
+por_nombre = {}
+for r, raw in zip(recs_a[110:], raws_a[110:]):
+    por_nombre[r['name']] = (raw, r, SRC_A_BASE)
+if ESPERADO_B:
+    data_b = open(SRC_B_BIN, 'rb').read()
+    _, recs_b, raws_b = parse_bin(data_b, 8, 12)
+    for r, raw in zip(recs_b[110:], raws_b[110:]):
+        por_nombre[r['name']] = (raw, r, SRC_B_BASE)
+
+# 0b) pre-vuelo: imagenes y logos en las fuentes
+logos_necesarios = set()
+for name, _ in TARGETS:
+    raw, r, base = por_nombre[name]
+    logos_necesarios.add(r['logo'])
+    cars_dir = os.path.join(base, "assets", "graphics", "cars")
+    for f in (name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png"):
+        if not os.path.exists(os.path.join(cars_dir, f)):
+            fail(f"falta {f} en {cars_dir}")
+    if not os.path.exists(os.path.join(cars_dir, name + ".png")):
+        print(f"  aviso: {name}.png no existe en la fuente "
+              f"(se pasan solo _Detail/_Disk/_Disk_b)")
+logos_a_pasar = []
+for logo in sorted(logos_necesarios):
+    if os.path.exists(os.path.join(APK_ACTUAL_LOGOS, logo + ".png")):
+        print(f"  logo {logo}: ya esta en el APK actual, no se pasa")
+    else:
+        src = os.path.join(SRC_A_BASE, "assets", "graphics", "logos",
+                           logo + ".png")
+        if not os.path.exists(src):
+            fail(f"falta el logo {logo}.png en {SRC_A_BASE}")
+        logos_a_pasar.append((logo, src))
+print(f"Pre-vuelo OK: {len(TARGETS)} registros + imagenes; "
+      f"logos a pasar: {[l for l, _ in logos_a_pasar]}")
+
+# 1) adb + juego cerrado
+out, err, rc = adb("shell", "echo", "OK")
+if rc != 0 or out != "OK":
+    fail(f"adb no responde: {err}")
+out, _, _ = adb("shell", "pidof", "com.creativemobile.DragRacing")
+if out.strip():
+    # Android deja el proceso en segundo plano aunque la app se haya
+    # cerrado hace rato; eso no es estar jugando, asi que la cierro.
+    print(f"La app seguia en segundo plano (pid {out.strip()}), "
+          f"la cierro por completo...")
+    _, err2, rc2 = adb("shell", "am", "force-stop",
+                       "com.creativemobile.DragRacing")
+    if rc2 != 0:
+        fail(f"no se pudo cerrar la app: {err2}")
+    out, _, _ = adb("shell", "pidof", "com.creativemobile.DragRacing")
+    if out.strip():
+        fail("la app sigue corriendo despues de cerrarla. "
+             "Quitala de recientes a mano y vuelve a correr.")
+    print("App cerrada.")
+print("ADB OK, juego cerrado.")
+
+# 2) respaldo del telefono
+fecha = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+respaldo = os.path.join(ROOT, "trabajo", "respaldo_push_21", fecha)
+os.makedirs(respaldo, exist_ok=True)
+out, err, rc = adb("pull", "/sdcard/addcars/",
+                   os.path.join(respaldo, "addcars"))
+if rc != 0:
+    fail(f"no se pudo respaldar /sdcard/addcars/: {err}")
+print(f"Respaldo OK: {respaldo}/addcars")
+out, err, rc = adb("pull", "/sdcard/addlogo/",
+                   os.path.join(respaldo, "addlogo"))
+if rc != 0:
+    print(f"  aviso: no se pudo respaldar /sdcard/addlogo/ ({err}); "
+          f"puede que no exista todavia, se sigue.")
+
+# 3) creados actuales del telefono (si hay)
+existentes = []
+raws_existentes = []
+local_extra = os.path.join(TMP, "cars_extra_actual.bin")
+out, err, rc = adb("pull", "/sdcard/addcars/cars_extra.bin", local_extra)
+if rc == 0 and os.path.exists(local_extra):
+    data = open(local_extra, 'rb').read()
+    count, recs, raws = parse_bin(data, 0, 4)
+    existentes = [r['name'] for r in recs]
+    raws_existentes = raws
+    print(f"Creados actuales en el telefono: {count} {existentes}")
+else:
+    print("En el telefono NO hay cars_extra.bin (0 creados).")
+
+# 4) construir el cars_extra.bin nuevo
+nuevos = []
+for name, _ in TARGETS:
+    if name in existentes:
+        print(f"  {name}: ya estaba como creado, se salta")
+    else:
+        nuevos.append(name)
+raws_finales = list(raws_existentes)
+for name in nuevos:
+    raw, _, _ = por_nombre[name]
+    raws_finales.append(raw)
+nuevo_bin = struct.pack('<I', len(raws_finales)) + b''.join(raws_finales)
+# verificar re-parseando
+count2, recs2, _ = parse_bin(nuevo_bin, 0, 4)
+nombres2 = [r['name'] for r in recs2]
+if count2 != len(raws_finales) or len(nombres2) != len(set(nombres2)):
+    fail("el bin construido no re-parsea bien (conteo o duplicados)")
+for name in nuevos:
+    if name not in nombres2:
+        fail(f"el bin construido no trae {name}")
+nuevo_path = os.path.join(STAGE, "cars_extra.bin")
+open(nuevo_path, 'wb').write(nuevo_bin)
+print(f"Bin construido: {count2} creados "
+      f"({len(existentes)} viejos + {len(nuevos)} nuevos), "
+      f"{len(nuevo_bin)} B, en {nuevo_path}")
+
+# 5) push del bin + imagenes + logos
+out, err, rc = adb("shell", "mkdir", "-p", "/sdcard/addcars",
+                   "/sdcard/addcars/assets", "/sdcard/addlogo")
+if rc != 0:
+    fail(f"no se pudo crear carpetas en el telefono: {err}")
+out, err, rc = adb("push", nuevo_path, "/sdcard/addcars/cars_extra.bin")
+if rc != 0:
+    fail(f"no se pudo subir cars_extra.bin: {err}")
+n_imgs = 0
+for name, _ in TARGETS:
+    _, _, base = por_nombre[name]
+    cars_dir = os.path.join(base, "assets", "graphics", "cars")
+    for f in (name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png", name + ".png"):
+        src = os.path.join(cars_dir, f)
+        if not os.path.exists(src):
+            continue
+        out, err, rc = adb("push", src, "/sdcard/addcars/assets/" + f)
+        if rc != 0:
+            fail(f"no se pudo subir {f}: {err}")
+        n_imgs += 1
+for logo, src in logos_a_pasar:
+    out, err, rc = adb("push", src, "/sdcard/addlogo/" + logo + ".png")
+    if rc != 0:
+        fail(f"no se pudo subir el logo {logo}.png: {err}")
+print(f"Push OK: bin + {n_imgs} imagenes + "
+      f"{len(logos_a_pasar)} logos")
+# Limpieza: si una corrida anterior dejo los PNG en la carpeta
+# general /sdcard/addcars/ (ahi no se ven), se borran, que ya estan
+# en assets/. Solo los 84 archivos de los 21; el bin se queda.
+for name, _ in TARGETS:
+    for f in (name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png", name + ".png"):
+        adb("shell", "rm", "-f", "/sdcard/addcars/" + f)
+print("Limpieza OK: PNG duplicados fuera de assets/ borrados")
+
+# 6) verificar en el telefono: bajar el bin y comparar
+verif = os.path.join(TMP, "cars_extra_verif.bin")
+out, err, rc = adb("pull", "/sdcard/addcars/cars_extra.bin", verif)
+if rc != 0 or not os.path.exists(verif):
+    fail(f"no se pudo bajar el bin para verificar: {err}")
+if open(verif, 'rb').read() != nuevo_bin:
+    fail("el bin del telefono NO coincide con el construido")
+out, _, _ = adb("shell", "ls", "/sdcard/addcars/assets/")
+n_detail = out.count("_Detail.png")
+print(f"Verificacion OK: el bin del telefono es identico "
+      f"({count2} creados); _Detail.png en /sdcard/addcars/assets/: "
+      f"{n_detail}")
+
+print()
+print(f"LISTO. {len(TARGETS)} autos pasados como creados, sin hornear.")
+print("Ahora abre el juego y revisa el concesionario: deben aparecer")
+print(f"los {len(TARGETS)} en sus casillas (Koenigsegg, VW, Chevrolet, VUHL,")
+print("Mastretta, Pronello, Puma). Para la prueba, compra uno")
+print("barato, por ejemplo un Puma, y dime si pasa sin caerse.")

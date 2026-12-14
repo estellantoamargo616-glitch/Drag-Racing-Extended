@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH getPlayerCar mejoras (2 dic).
+La carrera REAL arma el héroe con PlayerLayer.getPlayerCar(idx): carga el
+Car del caché (getCarPreloaded), le pone los niveles del setting con
+setUpgrades() y llama applyUpgrades(). Para un generado, el setting tiene
+niveles 0, así que el héroe sale sin nitro aunque el tuner lo tenga.
+Este parche, después del applyUpgrades() de getPlayerCar, aplica las
+mejoras guardadas en DealerGears (por nombre interno del auto).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_getplayercar_mejoras.txt
+"""
+import os, re, sys
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/PlayerLayer.smali"
+BAK = P + ".antes_getplayercar_mejoras"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+if "applyUpgradesToCar" in txt and "getPlayerCar" in txt:
+    # ya aplicado en getPlayerCar (verificar que está dentro de ese método)
+    m = re.search(r"\.method public getPlayerCar\(I\)(.*?)\.end method", txt, re.S)
+    if m and "applyUpgradesToCar" in m.group(1):
+        print("YA ESTABA APLICADO en getPlayerCar, no se toca nada")
+        sys.exit(0)
+
+if not os.path.exists(BAK):
+    with open(BAK, "w", encoding="utf-8", errors="replace") as f:
+        f.write(txt)
+    print("  OK backup", BAK)
+
+# Ancla: DENTRO de getPlayerCar, el applyUpgrades() del Car (v10).
+# Se busca solo dentro de ese método para no tocar otro applyUpgrades.
+m = re.search(r"(\.method public getPlayerCar\(I\).*?\.end method)", txt, re.S)
+if not m:
+    print("ERROR: no se halló el método getPlayerCar")
+    sys.exit(1)
+cuerpo = m.group(1)
+ancla = "    invoke-virtual {v10}, Lcom/creativemobile/engine/game/Car;->applyUpgrades()V"
+if ancla not in cuerpo:
+    print("ERROR: no se halló el applyUpgrades() dentro de getPlayerCar")
+    sys.exit(1)
+
+nuevo = """    invoke-virtual {v10}, Lcom/creativemobile/engine/game/Car;->applyUpgrades()V
+
+    # MEJORAS GENERADOS: aplicar las guardadas en DealerGears (por nombre)
+    invoke-virtual {v10}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v10, v1}, Lcom/mod/DealerGears;->applyUpgradesToCar(Ljava/lang/Object;Ljava/lang/String;)V"""
+cuerpo2 = cuerpo.replace(ancla, nuevo, 1)
+txt = txt[:m.start(1)] + cuerpo2 + txt[m.end(1):]
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("OK: getPlayerCar ahora aplica las mejoras de DealerGears al héroe")
+print("Recompila DealerGears si cambió, construye e instala")

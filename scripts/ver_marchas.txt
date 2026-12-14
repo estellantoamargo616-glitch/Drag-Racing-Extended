@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER MARCHAS (7 dic 2026). Volcado de diagnostico: muestra, para cada
+auto de cars_extra.bin (creados), su nombre interno, numero de marchas
+y los floats de marchas tal como estan en el REGISTRO.
+
+Para que sirve: el tuner del Jetta_VR6_24v muestra final 4.78, 1a 3.82,
+2a 0.79, 3a 0.16, 4a 0.03, 5a 0.01 (captura 7 dic 09:50, sin mover nada).
+Hay dos hipotesis: (a) el registro YA trae esas marchas malas (bug de
+creacion), o (b) readGearsFromRecord lee de un offset equivocado. Este
+volcado dice la verdad del registro: si el Jetta sale con 0.79/0.16/...,
+es (a); si sale con marchas normales (~2.1, 1.3, 1.0, 0.8), es (b).
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_marchas.txt [filtro]
+Sin filtro muestra todos los creados; con filtro solo los que contengan
+ese texto en el nombre (ej. python3 trabajo/ver_marchas.txt Jetta).
+Requiere adb conectado (hace adb pull del bin).
+"""
+import os
+import struct
+import subprocess
+import sys
+
+BIN_PHONE = "/sdcard/addcars/cars_extra.bin"
+BIN_LOCAL = "/tmp/cars_extra_ver.bin"
+
+
+def le_int(d, o):
+    return struct.unpack_from("<i", d, o)[0]
+
+
+def le_float(d, o):
+    return struct.unpack_from("<f", d, o)[0]
+
+
+def read_utf(d, o):
+    n = ((d[o] & 0xFF) << 8) | (d[o + 1] & 0xFF)
+    o += 2
+    s = d[o:o + n].decode("utf-16-le", errors="replace")
+    return s, o + n
+
+
+def main():
+    filtro = sys.argv[1] if len(sys.argv) > 1 else ""
+    r = subprocess.run(
+        ["adb", "pull", BIN_PHONE, BIN_LOCAL],
+        capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(BIN_LOCAL):
+        print("ERROR: no se pudo bajar", BIN_PHONE)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    d = open(BIN_LOCAL, "rb").read()
+    count = le_int(d, 0)
+    print("cars_extra.bin: %d bytes, %d registros" % (len(d), count))
+    o = 4
+    for i in range(count):
+        try:
+            nm, o = read_utf(d, o)
+            _desc, o = read_utf(d, o)
+            o += 40
+            n_gear = le_int(d, o)
+            gear_off = o + 4
+            gears = [le_float(d, gear_off + g * 4) for g in range(n_gear)]
+            if (not filtro) or (filtro.lower() in nm.lower()):
+                print("idx %d %s: nGear=%d marchas=%s" % (
+                    i, nm, n_gear,
+                    ", ".join("%.4f" % g for g in gears)))
+            # saltar el resto del registro (igual que saveToRecord)
+            o = gear_off + 4 * n_gear
+            m = le_int(d, o)
+            o += 4 + 8 * m
+            o += 48
+            o += 63
+            _lg, o = read_utf(d, o)
+            _e1, o = read_utf(d, o)
+            _e2, o = read_utf(d, o)
+            o += 20
+            _w1, o = read_utf(d, o)
+            _w2, o = read_utf(d, o)
+            o += 8
+            o += 28
+            o += 1
+            o += 4
+        except Exception as e:
+            print("ERROR parseando registro idx %d en offset %d: %s" % (i, o, e))
+            sys.exit(1)
+    print("fin en %d de %d" % (o, len(d)))
+
+
+if __name__ == "__main__":
+    main()

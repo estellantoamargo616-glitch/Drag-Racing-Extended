@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR NOMBRES SLOTS — diagnóstico (2 dic).
+Saca los nombres de los 6 slots de mejora y sus niveles máximos.
+1) Los IDs de recurso que carga TuningView.slotNames.
+2) Sus nombres en res/values/public.xml + strings.xml.
+3) Los niveles máximos por slot en Upgrade.getEffect (o Upgrade).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_nombres_slots.txt
+"""
+import os, re
+
+BASE = "dec_totalfix"
+
+# 1) IDs de recurso en el <clinit> de TuningView
+tv = BASE + "/smali_classes2/com/creativemobile/engine/view/TuningView.smali"
+print("=== 1) slotNames en TuningView <clinit> ===")
+with open(tv, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+i = txt.find("slotNames")
+# buscar el bloque clinit que llena slotNames (6 const + getString)
+m = re.search(r"\.method static constructor <clinit>\(\)V(.*?)\.end method", txt, re.S)
+if m:
+    cl = m.group(1)
+    ids = re.findall(r"const\s+v\d+,\s+(0x7f0c[0-9a-f]+)", cl)
+    print("IDs encontrados:", ids)
+    # también los getString
+    gs = re.findall(r"getString\(I\)", cl)
+    print("getString count:", len(gs))
+else:
+    print("no se halló <clinit>")
+    ids = []
+
+# 2) Resolver IDs a nombres en public.xml
+pub = BASE + "/res/values/public.xml"
+id2name = {}
+if os.path.exists(pub):
+    with open(pub, "r", encoding="utf-8", errors="replace") as f:
+        ptxt = f.read()
+    for h in ids:
+        # public.xml: <public type="string" name="..." id="0x7f0c037c" />
+        mm = re.search(r'<public[^>]*name="([^"]+)"[^>]*id="%s"' % h, ptxt)
+        if not mm:
+            mm = re.search(r'<public[^>]*id="%s"[^>]*name="([^"]+)"' % h, ptxt)
+        if mm:
+            id2name[h] = mm.group(1)
+        else:
+            id2name[h] = "?"
+    print("\n=== 2) ID -> nombre ===")
+    for h in ids:
+        print(h, "->", id2name.get(h, "?"))
+else:
+    print("NO EXISTE public.xml en", pub)
+
+# 3) Nombres -> texto en strings.xml
+strs = BASE + "/res/values/strings.xml"
+if os.path.exists(strs):
+    with open(strs, "r", encoding="utf-8", errors="replace") as f:
+        stxt = f.read()
+    print("\n=== 3) nombre -> texto ===")
+    for h in ids:
+        nm = id2name.get(h, "?")
+        if nm == "?":
+            continue
+        mm = re.search(r'<string name="%s"[^>]*>(.*?)</string>' % re.escape(nm), stxt, re.S)
+        if mm:
+            print(nm, "->", mm.group(1).strip())
+        else:
+            print(nm, "-> (sin texto en strings.xml)")
+else:
+    print("NO EXISTE strings.xml en", strs)
+
+# 4) Upgrade: niveles máximos por slot (buscar getEffect / tablas)
+up = BASE + "/smali_classes2/com/creativemobile/engine/game/Upgrade.smali"
+print("\n=== 4) Upgrade.smali existe:", os.path.exists(up), "===")
+if os.path.exists(up):
+    with open(up, "r", encoding="utf-8", errors="replace") as f:
+        utxt = f.read()
+    # métodos
+    meths = re.findall(r"\.method[^\n]*\n", utxt)
+    print("Métodos:")
+    for mm in meths[:20]:
+        print("  ", mm.strip())
+    # buscar constantes de nivel máximo (p. ej. 0x6, 6)
+    print("\nFragmento getEffect:")
+    gi = utxt.find("getEffect")
+    if gi >= 0:
+        print(utxt[max(0, gi - 200):gi + 1500][:1500])

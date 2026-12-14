@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# renombrar_originales_parche2.txt - parche: los 2 autos que el
+# renombre principal omitio por error (7 dic 2026).
+#   idx 12  Lamborghini_Gallardo  'Lamborghini Gallardo LP 570-4 Superleggera'
+#       -> 'Gallardo LP 570-4 Superleggera'  (logo Lamborghini, sin cambio)
+#   idx 29  Enzo_Ferrari          'Ferrari Enzo Ferrari'
+#       -> 'Enzo Ferrari'                    (logo Ferrari, sin cambio)
+# En la lista propuesta de Melissa del 7 dic 07:06 ambos SI cambian
+# (quitar el prefijo de marca, como los demas), pero no quedaron en
+# cambios_nombres_110.txt ni en renombrar_originales.txt.
+# Uso: python3 trabajo/renombrar_originales_parche2.txt
+# Corre SOBRE el cars.bin ya renombrado (46592 B). Hace su propio
+# respaldo dec_totalfix/assets/cars.bin.antes_renombrar2.
+# Reutiliza el mismo parser/re-serializador de renombrar_originales.txt.
+import os, shutil, struct, sys
+
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+BACKUP = "dec_totalfix/assets/cars.bin.antes_renombrar2"
+
+# (idx, interno, visible_actual, visible_nuevo, logo_actual, logo_nuevo)
+CAMBIOS = [
+    (12, "Lamborghini_Gallardo", "Lamborghini Gallardo LP 570-4 Superleggera",
+     "Gallardo LP 570-4 Superleggera", "Lamborghini", "Lamborghini"),
+    (29, "Enzo_Ferrari", "Ferrari Enzo Ferrari",
+     "Enzo Ferrari", "Ferrari", "Ferrari"),
+]
+
+
+def fail(msg):
+    print("ERROR: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def write_utf(s):
+    b = s.encode('utf-16-le')
+    return struct.pack('>H', len(b)) + b
+
+
+def parse_record(d, o):
+    inicio = o
+    interno, o = read_utf(d, o)
+    ini_desc = o
+    visible, o = read_utf(d, o)
+    desc_rango = (ini_desc, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    ini_logo = o
+    logo, o = read_utf(d, o)
+    logo_rango = (ini_logo, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return interno, visible, logo, inicio, o, desc_rango, logo_rango
+
+
+def main():
+    if not os.path.isfile(CARS_BIN):
+        fail("no esta %s" % CARS_BIN)
+    if os.path.exists(BACKUP):
+        fail("ya existe el respaldo %s: borralo o renombralo a mano "
+             "si quieres volver a correr" % BACKUP)
+    d = open(CARS_BIN, 'rb').read()
+    count = struct.unpack_from('<I', d, 8)[0]
+    if count != 110:
+        fail("conteo inesperado: %d (se esperaban 110)" % count)
+    print("== Pre-vuelo ==")
+    por_idx = {c[0]: c for c in CAMBIOS}
+    recs = []
+    o = 12
+    for k in range(count):
+        interno, visible, logo, ini, fin, dr, lr = parse_record(d, o)
+        recs.append((interno, visible, logo, ini, fin, dr, lr))
+        o = fin
+    if o != len(d):
+        fail("el parseo termino en %d de %d bytes (el cars.bin no "
+             "tiene el layout esperado)" % (o, len(d)))
+    for idx, interno, vis, nvis, logo, nlogo in CAMBIOS:
+        ri, rv, rl, _, _, _, _ = recs[idx]
+        if ri != interno:
+            fail("idx %d: interno %r, se esperaba %r" % (idx, ri, interno))
+        if rv.strip() != vis.strip():
+            fail("idx %d (%s): visible %r, se esperaba %r"
+                 % (idx, interno, rv, vis))
+        if rl != logo:
+            fail("idx %d (%s): logo %r, se esperaba %r"
+                 % (idx, interno, rl, logo))
+    print("  OK [110 registros parseados, %d cambios verificados]"
+          % len(CAMBIOS))
+    shutil.copy2(CARS_BIN, BACKUP)
+    print("  respaldo: %s" % BACKUP)
+    out = bytearray()
+    out += d[:12]
+    for k in range(count):
+        interno, visible, logo, ini, fin, dr, lr = recs[k]
+        raw = d[ini:fin]
+        if k in por_idx:
+            _, _, _, nvis, _, nlogo = por_idx[k]
+            nuevo = bytearray(raw)
+            a = lr[0] - ini
+            b = lr[1] - ini
+            nuevo[a:b] = write_utf(nlogo)
+            a = dr[0] - ini
+            b = dr[1] - ini
+            nuevo[a:b] = write_utf(nvis)
+            raw = bytes(nuevo)
+        out += raw
+    open(CARS_BIN, 'wb').write(bytes(out))
+    print("  cars.bin reescrito: %d bytes (antes %d)"
+          % (len(out), len(d)))
+    d2 = open(CARS_BIN, 'rb').read()
+    c2 = struct.unpack_from('<I', d2, 8)[0]
+    if c2 != 110:
+        fail("verificacion: conteo %d (se esperaban 110)" % c2)
+    o = 12
+    for k in range(count):
+        interno, visible, logo, ini, fin, _, _ = parse_record(d2, o)
+        if k in por_idx:
+            _, _, _, nvis, _, nlogo = por_idx[k]
+            if visible != nvis or logo != nlogo:
+                fail("verificacion: idx %d quedo visible %r logo %r, "
+                     "se esperaba %r / %r"
+                     % (k, visible, logo, nvis, nlogo))
+        o = fin
+    if o != len(d2):
+        fail("verificacion: el parseo termino en %d de %d bytes"
+             % (o, len(d2)))
+    print("  OK [verificacion: 110 registros, 2 cambios aplicados, "
+          "conteo 110]")
+    print("LISTO. 2 autos renombrados (Gallardo y Enzo).")
+    print("  Siguiente: python3 trabajo/listar_carsbin_visible.txt %s"
+          % CARS_BIN)
+    print("  Luego: bash trabajo/construir-totalfix.txt && "
+          "adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

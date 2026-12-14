@@ -1,0 +1,90 @@
+# Verifica si hay REGISTROS DUPLICADOS en cars_extra.bin (el telefono).
+# Diagnostico para el RECICLAJE DEL PNG / LIENZO: al crear el mismo auto
+# dos veces sin borrarlo antes, CarCreator.create AGREGA el registro nuevo
+# SIN quitar el viejo (no hay dedup por nombre). Quedan dos registros con
+# el mismo nombre interno; el juego usa uno de los dos (el viejo, con los
+# fx/tamano de la vuelta 1) mientras el _Detail.png ya es el nuevo. De ahi
+# que la vuelta 2 dependa de la vuelta 1.
+# Uso (en la terminal, desde la raiz del proyecto):
+#   python3 trabajo/ver_duplicados.txt
+# Baja /sdcard/addcars/cars_extra.bin a trabajo/cars_extra.bin y lista
+# cada nombre interno con cuantas veces aparece. Si algun nombre sale
+# 2 o mas veces, hay duplicados: ese es el reciclaje.
+# (cars_extra.bin: conteo en offset 0, registros desde offset 4.)
+import os, struct, subprocess, sys
+from collections import Counter, OrderedDict
+
+def run(cmd):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True)
+
+r = run('adb pull /sdcard/addcars/cars_extra.bin trabajo/cars_extra.bin')
+print(r.stdout.strip())
+OUT = "trabajo/cars_extra.bin"
+if not os.path.isfile(OUT):
+    print("No se pudo bajar /sdcard/addcars/cars_extra.bin")
+    sys.exit(1)
+
+def le(b, p):
+    return struct.unpack_from('<i', b, p)[0]
+
+def utf(b, p):
+    n = struct.unpack_from('>H', b, p)[0]
+    return b[p+2:p+2+n].decode('utf-16-le', 'replace')
+
+def utf_end(b, p):
+    n = struct.unpack_from('>H', b, p)[0]
+    return p + 2 + n
+
+def rec_end(b, p):
+    name = utf(b, p)
+    p2 = utf_end(b, p)
+    desc = utf(b, p2)
+    desc_end = utf_end(b, p2)
+    nO = desc_end + 40
+    n = le(b, nO)
+    gO = nO + 4
+    mO = gO + 4 * n
+    m = le(b, mO)
+    cO = mO + 4
+    fO = cO + 8 * m
+    logoO = fO + 111
+    logo_end = utf_end(b, logoO)
+    c2 = utf_end(b, utf_end(b, logo_end))
+    w2 = utf_end(b, utf_end(b, c2 + 20))
+    sO = w2 + 8
+    end = sO + 28 + 1 + 4
+    return name, desc, end
+
+d = open(OUT, "rb").read()
+count = le(d, 0)
+print(f"\nTotal creados: {count} (archivo={len(d)} B)")
+names = []
+p = 4
+for i in range(count):
+    if p >= len(d):
+        print(f"{i:3d} | (registro fuera del archivo en offset {p})")
+        break
+    try:
+        name, desc, end = rec_end(d, p)
+    except Exception as e:
+        print(f"{i:3d} | (error al leer en offset {p}: {e})")
+        break
+    names.append(name)
+    p = end
+
+c = Counter(names)
+dups = {n: k for n, k in c.items() if k > 1}
+print("-" * 70)
+if not dups:
+    print("SIN DUPLICADOS: cada nombre interno aparece una sola vez.")
+    print("Si el reciclaje sigue pasando, el mecanismo no es el registro")
+    print("duplicado (ver el reporte: puede ser la textura en cache).")
+else:
+    print(f"DUPLICADOS ENCONTRADOS ({len(dups)} nombre(s)):")
+    for n, k in dups.items():
+        idxs = [i for i, x in enumerate(names) if x == n]
+        print(f"  {n}: {k} veces (registros {idxs})")
+    print("Esto es el reciclaje: la vuelta 2 crea un SEGUNDO registro")
+    print("con el mismo nombre y el juego usa el viejo (vuelta 1).")
+print("-" * 70)
+print("Listo.")

@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX RECORRIDO LISTA DE MARCAS (BrandListView.calcScroll)
+========================================================
+Problema (Melissa, 7 dic 11:21-11:42):
+  Al llenarse la cuadricula, el EDITAR AUTO quedaba fuera de la vista.
+  Al crear otra marca volvia a aparecer. Causa: los botones CREAR AUTO
+  y EDITAR AUTO son casillas normales de la cuadricula (indices N y N+1),
+  cada una salta sola a la linea de abajo cuando no cabe (como todas).
+  PERO el calcScroll solo contaba UNA casilla extra (+1, el CREAR).
+  Al meter el EDITAR (segunda casilla extra), el recorrido maximo quedo
+  corto: cuando el EDITAR cae solo en la ultima fila, el maxScroll no
+  alcanza a mostrarla (faltan hasta 100 px = una fila entera).
+
+  Melissa aclaro: NO se empatan (eso fue error suyo pedirlo). Cada boton
+  es una casilla normal que salta sola a la linea de abajo cuando no cabe
+  y se recorre como siempre. Este parche NO mueve los botones ni los fija:
+  solo corrige el recorrido para que la ultima fila siempre se alcance.
+
+Arreglo (1 linea en calcScroll):
+  add-int/lit8 v0, v0, 0x1   ->   add-int/lit8 v0, v0, 0x2
+  (cuenta las DOS casillas extra: CREAR + EDITAR, solo cuando no es
+  modo records, igual que el dibujo en init).
+
+Verificacion:
+  - La linea 0x1 aparece UNA sola vez en todo el archivo y esta dentro
+    de calcScroll (ancla). Si aparece 0 veces y ya esta 0x2, ya esta
+    parcheado (idempotente). Si aparece mas de 1 vez, aborta.
+  - Respaldo BrandListView.smali.antes_calcscroll (no lo pisa si existe).
+  - No toca init, ni moveAll, ni el dibujo, ni el toque. Solo calcScroll.
+
+Despues de correrlo:
+  bash trabajo/construir-totalfix.txt
+  adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, re
+
+PROY = os.path.expanduser("~/4-proyecto drag racing")
+# En la VM de pruebas el proyecto puede estar en otro lado; se acepta
+# la ruta por variable de entorno o primer argumento.
+if len(sys.argv) > 1 and sys.argv[1] not in ("--help", "-h"):
+    PROY = sys.argv[1]
+PROY = os.environ.get("DRAG_PROYECTO", PROY)
+
+CANDIDATOS = [
+    "dec_totalfix/smali_classes2/com/creativemobile/engine/view/BrandListView.smali",
+    "dec_totalfix/smali/com/creativemobile/engine/view/BrandListView.smali",
+    "dec_totalfix/smali_classes5/com/creativemobile/engine/view/BrandListView.smali",
+]
+
+VIEJA = "add-int/lit8 v0, v0, 0x1"
+NUEVA = "add-int/lit8 v0, v0, 0x2"
+
+def fail(msg):
+    print("ERROR: " + msg)
+    sys.exit(1)
+
+def buscar():
+    for rel in CANDIDATOS:
+        p = os.path.join(PROY, rel)
+        if os.path.isfile(p):
+            return p
+    return None
+
+def main():
+    print("== Fix recorrido lista de marcas (calcScroll +2) ==")
+    bl = buscar()
+    if not bl:
+        fail("no se encontro BrandListView.smali en dec_totalfix "
+             "(se busco en smali_classes2/smali/smali_classes5).")
+    print("  BrandListView: " + bl)
+    with open(bl, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    lines = txt.split("\n")
+
+    # --- localizar calcScroll ---
+    ini = None
+    fin = None
+    for i, ln in enumerate(lines):
+        if re.search(r"\.method private calcScroll\(\)V", ln):
+            ini = i
+        if ini is not None and i > ini and ln.strip() == ".end method":
+            fin = i
+            break
+    if ini is None or fin is None:
+        fail("no se encontro el metodo calcScroll en el archivo.")
+    print("  calcScroll: lineas %d-%d" % (ini + 1, fin + 1))
+
+    # --- ancla: la linea 0x1 aparece 1 sola vez en TODO el archivo ---
+    n_vieja = sum(1 for ln in lines if VIEJA in ln)
+    n_nueva = sum(1 for ln in lines if NUEVA in ln)
+    dentro = [i for i in range(ini, fin + 1) if VIEJA in lines[i]]
+    dentro_nueva = [i for i in range(ini, fin + 1) if NUEVA in lines[i]]
+    if n_vieja == 0 and n_nueva >= 1 and dentro_nueva:
+        print("  Ya parcheado (0x2 en calcScroll). No se toca nada.")
+        return
+    if n_vieja != 1:
+        fail("ancla: '%s' aparece %d veces en el archivo (se esperaba 1)." % (VIEJA, n_vieja))
+    if len(dentro) != 1:
+        fail("ancla: la linea 0x1 no esta dentro de calcScroll "
+             "(esta en otra parte). No se toca nada.")
+    idx = dentro[0]
+    # contexto: la linea anterior debe ser el salto del modo records
+    ctx = "\n".join(lines[max(0, idx - 3):idx + 1])
+    if "isWorldCarRecords" not in ctx and ":cond_0" not in ctx:
+        print("  AVISO: el contexto inmediato no menciona isWorldCarRecords "
+              "ni :cond_0. Se sigue, pero revisa la linea:")
+        print("  " + lines[idx].strip())
+    # --- respaldo ---
+    bak = bl + ".antes_calcscroll"
+    if not os.path.exists(bak):
+        shutil.copy2(bl, bak)
+        print("  Respaldo: " + bak)
+    else:
+        print("  Respaldo ya existe, no se pisa: " + bak)
+    # --- parche ---
+    lines[idx] = lines[idx].replace(VIEJA, NUEVA)
+    with open(bl, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    # --- verificacion ---
+    with open(bl, "r", encoding="utf-8", errors="replace") as f:
+        txt2 = f.read()
+    if txt2.count(VIEJA) != 0:
+        fail("verificacion: todavia queda 0x1 en el archivo.")
+    if txt2.count(NUEVA) < 1:
+        fail("verificacion: no quedo 0x2 en el archivo.")
+    print("  OK [calcScroll: +1 -> +2 (CREAR + EDITAR)]")
+    print("LISTO. Marca: calcscroll_marcas")
+    print("Siguiente: bash trabajo/construir-totalfix.txt")
+    print("           adb install -r Drag_racing_totalfix.apk")
+
+if __name__ == "__main__":
+    main()

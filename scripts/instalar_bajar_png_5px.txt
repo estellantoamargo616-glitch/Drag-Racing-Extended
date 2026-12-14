@@ -1,0 +1,689 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BAJAR PNG 5PX (7 dic 2026). Idea de Melissa: al crear un auto, la
+llanta del juego (negra, del fx/plantilla) asoma por abajo del
+rin/carroceria, sobre todo en la rueda delantera (se vio en el
+Supra V12 Top Secret dorado, captura 7 dic 08:48). La solucion es
+bajar el cuerpo 5 px al crearlo, para que la carroceria tape lo
+que sobresale de la llanta.
+
+QUE HACE ESTE INSTALADOR (2 cosas):
+  1) CarImages.create (Java): despues de ImageProc.composeCar y
+     de determinar cw/ch, baja el contenido del _Detail.png 5 px
+     dentro del lienzo (las 5 filas de arriba quedan transparentes).
+     Si el contenido llega al borde inferior, el lienzo crece 5 px
+     de alto para no recortar nada. El bbox NO cambia de tamano
+     (solo se desplaza), asi que el auto NO se ve mas grande (igual
+     que el fix2 del editor, que crece el lienzo para que quepa el
+     bbox). La imagen base en blanco (<nombre>.png) usa el mismo
+     lienzo final que el _Detail.png. Los discos (_Disk.png /
+     _Disk_b.png) NO se bajan aqui: su posicion en pantalla la pone
+     el fx (parte 2). El cambio va en trabajo/CarImages.java (se
+     parchea en sitio, con respaldo .antes_bajar5px); se compila
+     SOLO CarImages.java (con stub de ImageProc) y se instala
+     CarImages.smali. No se toca ningun otro metodo de CarImages.
+  2) CarCreator.create (fx, patron applyTraction/applyCurve): una
+     clase nueva com.mod.BajarPng con apply(byte[] rec) que, tras
+     CarBuilder.build y antes de guardar el registro, suma 5 a:
+       - d1y = fO+40 (rin trasero) y d2y = fO+48 (rin delantero):
+         el rin baja 5 px CON el cuerpo, para no quedar mas alto
+         dentro del arco. Es lo que pidio Melissa el 7 dic 09:00
+         ("el rin se desplaza junto con la carroceria").
+       - d3y = fO+56 (tercera rueda): SOLO si hay tercera rueda
+         (d3 != (0,0)). Si d3 es (0,0) es el centinela de "no hay
+         tercera rueda" y se deja tal cual: bajarlo a (0,5) podria
+         hacer que el juego dibuje un rin suelto en la esquina.
+         (Camion de 2 ruedas: d3=d1, se baja con el trasero.
+         Trailer: d3=tandem, se baja igual.)
+       - nitroY = nitroO+4 (int): la flama baja 5 px con el cuerpo
+         para quedar sobre la punta del escape. nitroX no se toca.
+     NO se tocan: X1/Y1/X2/Y2 (la llanta se queda donde esta),
+     wheelD, precio, curva, marchas, traccion, ni la llamada a
+     build (ni su firma). El enganche es un hook smali tras el
+     build (tras applyCurve/applyTraction si estan, si no tras el
+     build), igual que el de la curva. NO se recompila
+     CarCreator.java: su .txt no trae los hooks smali de traccion,
+     curva y sub-logo, y recompilarlo los borraria. Por eso la
+     logica va en la clase nueva BajarPng (Java) + hook smali.
+
+REQUISITOS (pre-vuelo):
+  - trabajo/CarImages.java (el que compilo instalar_carimages_
+    rin_indep.txt) o, si no esta, trabajo/CarImages_rin_indep.txt
+    (se copia a .java). Debe ser el create de 9 args (rimR, rimF,
+    lockedRim) con el bloque de deteccion de cw/ch (400x162 /
+    470x239) y los dos save (base en blanco + _Detail.png).
+  - ~/Android/platforms/android-34/android.jar (para CarImages).
+  - ~/Android/build-tools/34.0.0/d8 y baksmali en el PATH.
+  - dec_totalfix/smali_classes5/com/mod/CarCreator.smali con el
+    metodo create terminal (el que llama a CarBuilder.build) y su
+    move-result-object tras el build (o tras applyTraction /
+    applyCurve si estan).
+
+Idempotente: si el parche YA esta en CarImages.java, si
+BajarPng.smali YA esta instalado y si el hook YA esta en
+CarCreator.smali, lo dice y no hace nada. Si las anclas no
+cuadran, aborta limpio sin cambiar nada. Respaldos
+.antes_bajar5px (no se sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_bajar_png_5px.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+
+Verificar en juego (crear un auto nuevo, p. ej. otro Supra o
+cualquier auto con rueda delantera visible):
+  - La llanta negra ya no asoma por abajo del rin/carroceria,
+    ni en la rueda delantera ni en la trasera.
+  - El rin sigue centrado en el arco (no queda mas arriba).
+  - El auto NO se ve mas grande ni mas chico que antes.
+  - El nitro sigue sobre el escape (no quedo 5 px arriba).
+  - Los autos ya creados ANTES no cambian (el cambio solo aplica
+    al crear; para un creado viejo hay que recrearlo o usar el
+    editor).
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+MARK = "bajar_png_5px"
+BAK = ".antes_bajar5px"
+JAVA_CARIMAGES_TXT = "trabajo/CarImages_rin_indep.txt"
+JAVA_CARIMAGES = "trabajo/CarImages.java"
+JAVA_BAJAR = "trabajo/BajarPng.java"
+CLASES5_MOD = "dec_totalfix/smali_classes5/com/mod"
+
+# Marcadores de idempotencia.
+MARKER_JAVA = "BAJAR PNG 5PX"          # comentario en CarImages.java
+MARKER_SMALI_IMG = "bajar5px"          # string de log en CarImages.smali
+APPLY = "Lcom/mod/BajarPng;->apply([B)[B"
+
+# ------------------------------------------------------------------
+# Clase nueva com.mod.BajarPng (se escribe a trabajo/BajarPng.java
+# y a java/src/com/mod/BajarPng.java para compilarla).
+# ------------------------------------------------------------------
+BAJAR_PNG_JAVA = '''package com.mod;
+
+/**
+ * BAJAR PNG 5PX (7 dic, idea de Melissa): al crear un auto, el
+ * cuerpo (_Detail.png) baja 5 px para tapar la llanta del juego
+ * que asoma por abajo (rueda delantera del Supra V12 Top Secret).
+ * El rin (d1/d2/d3) y el nitro bajan 5 px CON el cuerpo; la
+ * llanta (X1/Y1/X2/Y2) y el wheelD NO se tocan.
+ *
+ * Se aplica en CarCreator.create, justo despues de
+ * CarBuilder.build (patron applyTraction/applyCurve): el registro
+ * se parchea antes de guardarlo. Devuelve el mismo registro.
+ *
+ * d3: solo se baja si hay tercera rueda (d3 != (0,0)); si es
+ * (0,0) es el centinela de "no hay tercera rueda" y se deja tal
+ * cual (bajarlo a (0,5) podria hacer que el juego dibuje un rin
+ * suelto en la esquina).
+ */
+public class BajarPng {
+
+    /** Cuanto baja el cuerpo (px). */
+    public static final int DY = 5;
+
+    public static byte[] apply(byte[] rec) {
+        if (rec == null) return null;
+        try {
+            CarBuilder.Rec rr = CarBuilder.rec(rec, 0);
+            if (rr == null) return rec;
+            // Rin trasero / delantero: d1y = fO+40, d2y = fO+48.
+            shiftFloat(rec, rr.fO + 40, DY);
+            shiftFloat(rec, rr.fO + 48, DY);
+            // Tercera rueda: d3y = fO+56. Solo si hay tercera
+            // rueda (d3 != (0,0)); (0,0) es "no hay tercera".
+            float d3x = Float.intBitsToFloat(CarBuilder.le(rec, rr.fO + 52));
+            float d3y = Float.intBitsToFloat(CarBuilder.le(rec, rr.fO + 56));
+            if (d3x != 0.0f || d3y != 0.0f) {
+                shiftFloat(rec, rr.fO + 56, DY);
+            }
+            // Nitro: nitroY = nitroO + 4 (int, little-endian).
+            // nitroO ya viene en Rec (tras el logo y los 2 UTF
+            // vacios). La flama baja con el cuerpo para quedar
+            // sobre la punta del escape.
+            int nitroY = CarBuilder.le(rec, rr.nitroO + 4);
+            CarBuilder.put(rec, rr.nitroO + 4, nitroY + DY);
+            return rec;
+        } catch (Throwable t) {
+            return rec;
+        }
+    }
+
+    private static void shiftFloat(byte[] rec, int off, float dy) {
+        int bits = CarBuilder.le(rec, off);
+        float v = Float.intBitsToFloat(bits);
+        CarBuilder.put(rec, off, Float.floatToIntBits(v + dy));
+    }
+}
+'''
+
+# Stub de ImageProc SOLO para compilar CarImages.java (no se
+# instala). Igual que en instalar_carimages_rin_indep.txt.
+STUB_IMAGEPROC = """package com.mod;
+
+public class ImageProc {
+    public static int W = 272;
+    public static int H = 136;
+    public static final int DW = 43;
+    public static void removeBg(int[] px, int w, int h, int t) {}
+    public static int[] composeCar(int[] px, int w, int h, double r, double f, double y) { return null; }
+    public static double carScale(int w, double r, double f) { return 0; }
+    public static int[] disk(int[] src, int sw, int sh, double cx, double cy, double r) { return null; }
+    public static int[] spin(int[] dk) { return null; }
+}
+"""
+
+# Stub de CarBuilder SOLO para compilar BajarPng.java (no se
+# instala). El Rec real trae mas campos; aqui solo los que usa
+# BajarPng (fO, nitroO). Patron TractionPicker (su stub trae
+# name/end/descEnd). put/le escriben/leen little-endian, igual
+# que el CarBuilder real (verificado en CarBuilder_nitro.txt).
+STUB_CARBUILDER = """package com.mod;
+
+public class CarBuilder {
+    public static class Rec {
+        public String name;
+        public int end;
+        public int descEnd;
+        public int fO;
+        public int nitroO;
+    }
+    public static int le(byte[] b, int off) { return 0; }
+    public static Rec rec(byte[] b, int off) { return null; }
+    public static void put(byte[] b, int off, int v) { }
+}
+"""
+
+# Bloque que se inserta en CarImages.create, justo antes del
+# save de la base en blanco (que usa cw/ch ya finales). Sangria
+# de 12 espacios, igual que las lineas vecinas (dentro del try).
+# Sin acentos (el archivo se compila con -encoding UTF-8, pero
+# asi no depende de nada).
+SHIFT_BLOCK = '''            // BAJAR PNG 5PX (7 dic, idea de Melissa): la llanta del
+            // juego asoma por abajo del rin/carroceria al crear el
+            // auto. Se baja el cuerpo 5 px dentro del lienzo para
+            // que lo tape. Si el contenido llega al borde inferior,
+            // el lienzo crece 5 px de alto: el bbox NO cambia de
+            // tamano (solo se desplaza), asi que el auto NO se ve
+            // mas grande. La base en blanco usa el mismo lienzo.
+            // Los discos NO se bajan aqui (su posicion en pantalla
+            // la pone el fx; CarCreator los baja 5 px con el cuerpo).
+            {
+                int dy5 = 5;
+                int bottom5 = -1;
+                for (int i = car.length - 1; i >= 0; i--) {
+                    if ((car[i] >>> 24) != 0) { bottom5 = i / cw; break; }
+                }
+                int ch5 = ch;
+                if (bottom5 >= 0 && bottom5 + dy5 >= ch) ch5 = bottom5 + dy5 + 1;
+                int[] car5 = new int[cw * ch5];
+                for (int y = 0; y <= bottom5; y++) {
+                    System.arraycopy(car, y * cw, car5, (y + dy5) * cw, cw);
+                }
+                android.util.Log.e("CarImages", "bajar5px: ch " + ch + " -> " + ch5 + ", bottom=" + bottom5);
+                car = car5;
+                ch = ch5;
+            }
+'''
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada en este paso; lo ya hecho queda)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def localizar(rel):
+    """Busca un .smali en dec_totalfix/smali_classes*/...; exige 1."""
+    hits = sorted(glob.glob(os.path.join("dec_totalfix",
+                                         "smali_classes*", rel)))
+    if not hits:
+        fail("no se hallo dec_totalfix/smali_classes*/%s" % rel)
+    if len(hits) != 1:
+        fail("dec_totalfix/smali_classes*/%s aparece %d veces: %s"
+             % (rel, len(hits), ", ".join(hits)))
+    return hits[0]
+
+
+def contar(texto, aguja, que, exacto=None):
+    n = texto.count(aguja)
+    if exacto is not None and n != exacto:
+        fail("ancla %s: aparece %d veces (se esperaba %d)"
+             % (que, n, exacto))
+    if n == 0:
+        fail("ancla %s: no aparece (el archivo no es el esperado?)"
+             % que)
+    return n
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo general
+# ------------------------------------------------------------------
+def pre_vuelo_general():
+    print("== Pre-vuelo general ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    if not os.path.isfile(android_jar):
+        fail("no esta %s (hace falta para compilar CarImages)"
+             % android_jar)
+    print("  OK [android.jar: %s]" % android_jar)
+    d8 = os.path.join(home, "Android/build-tools/34.0.0/d8")
+    if not os.path.isfile(d8):
+        fail("no esta %s (hace falta para el dex)" % d8)
+    print("  OK [d8: %s]" % d8)
+    if shutil.which("baksmali") is None:
+        fail("baksmali no esta en el PATH")
+    print("  OK [baksmali en el PATH]")
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo + parche: CarImages.java (parte A, la imagen)
+# ------------------------------------------------------------------
+# Anclas del CarImages de 9 args (CarImages_rin_indep.txt).
+ANCLA_COMPOSE = "int[] car = ImageProc.composeCar(px, w, h, rear, front, wheelY);"
+ANCLA_CWCH = "int cw = ImageProc.W, ch = ImageProc.H;"
+ANCLA_SAVE_BASE = 'save(new int[cw * ch], cw, ch, new File(dir, name + ".png"));'
+ANCLA_SAVE_DETAIL = 'save(car, cw, ch, new File(dir, name + "_Detail.png"));'
+
+
+def localizar_carimages_java():
+    """trabajo/CarImages.java si existe; si no, se crea desde
+    trabajo/CarImages_rin_indep.txt (la fuente que compilo el
+    instalador del rin independiente). Si no hay ninguna, aborta."""
+    if os.path.isfile(JAVA_CARIMAGES):
+        return JAVA_CARIMAGES
+    if os.path.isfile(JAVA_CARIMAGES_TXT):
+        print("  (no estaba %s; se crea desde %s)"
+              % (JAVA_CARIMAGES, JAVA_CARIMAGES_TXT))
+        shutil.copy2(JAVA_CARIMAGES_TXT, JAVA_CARIMAGES)
+        return JAVA_CARIMAGES
+    fail("no esta %s ni %s (descargar CarImages_rin_indep.txt "
+         "a trabajo/)" % (JAVA_CARIMAGES, JAVA_CARIMAGES_TXT))
+
+
+def pre_vuelo_carimages(ruta):
+    """Anclas del create de 9 args y del punto de insercion.
+    Devuelve el dict para el parche, o None si ya esta parcheado."""
+    src = read(ruta)
+    print("== Pre-vuelo: CarImages.java (%s) ==" % ruta)
+    if MARKER_JAVA in src:
+        n = src.count(MARKER_JAVA)
+        if n != 1:
+            fail("CarImages.java: el marcador '%s' aparece %d veces "
+                 "(se esperaba 0 o 1)" % (MARKER_JAVA, n))
+        print("  ya parcheado (bajar 5px presente 1 vez)")
+        return None
+    contar(src, ANCLA_COMPOSE, "composeCar", 1)
+    contar(src, ANCLA_CWCH, "cw/ch", 1)
+    contar(src, ANCLA_SAVE_BASE, "save base en blanco", 1)
+    contar(src, ANCLA_SAVE_DETAIL, "save _Detail.png", 1)
+    for need in ("rimF", "lockedRim"):
+        if need not in src:
+            fail("CarImages.java no trae %s: no es el create de "
+                 "9 args (rin independiente)" % need)
+    print("  OK [create de 9 args, composeCar + cw/ch + 2 saves]")
+    lineas = src.splitlines()
+    i_save = None
+    for i, ln in enumerate(lineas):
+        if ANCLA_SAVE_BASE in ln:
+            i_save = i
+            break
+    return {"ruta": ruta, "i_save": i_save}
+
+
+def parchear_carimages(info):
+    """Inserta el bloque de bajar 5px justo antes del save de la
+    base en blanco (cw/ch ya finales; los dos saves usan el
+    lienzo nuevo)."""
+    ruta = info["ruta"]
+    src = read(ruta)
+    if MARKER_JAVA in src:
+        print("  CarImages.java: ya parcheado, no se toca")
+        return False
+    lineas = src.splitlines()
+    i = info["i_save"]
+    if ANCLA_SAVE_BASE not in lineas[i]:
+        fail("CarImages.java: el save de la base cambio antes de "
+             "parchear")
+    bloque = SHIFT_BLOCK.rstrip("\n").split("\n")
+    lineas[i:i] = bloque
+    nuevo = "\n".join(lineas) + "\n"
+    if nuevo.count(MARKER_JAVA) != 1:
+        fail("CarImages.java: verificacion: el marcador quedo %d "
+             "veces" % nuevo.count(MARKER_JAVA))
+    backup(ruta, BAK)
+    write(ruta, nuevo)
+    print("  OK [CarImages.create: bajar 5px antes de los saves]")
+    return True
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo + parche: CarCreator.smali (parte B, el fx)
+# ------------------------------------------------------------------
+RE_METHOD_CREATE = re.compile(r"^\.method .* create\(.*\)Ljava/lang/String;\s*$", re.M)
+RE_BUILD_CALL = "Lcom/mod/CarBuilder;->build("
+RE_MOVE_RESULT = re.compile(r"^\s*move-result-object (\w+)\s*$")
+
+
+def metodo_rango_todos(lineas, ini_re):
+    """Lista de (ini, fin) de los metodos que casan con ini_re."""
+    out = []
+    i = 0
+    while i < len(lineas):
+        if ini_re.match(lineas[i]):
+            ini = i
+            fin = None
+            for j in range(ini + 1, len(lineas)):
+                if lineas[j].startswith(".end method"):
+                    fin = j
+                    break
+            if fin is not None:
+                out.append((ini, fin))
+                i = fin + 1
+                continue
+        i += 1
+    return out
+
+
+def pre_vuelo_carcreator(ruta):
+    """Anclas del overload terminal de create (el que llama a
+    CarBuilder.build). Punto de insercion: el move-result-object
+    que sigue al ULTIMO hook de la cadena tras el build
+    (applyCurve si esta, si no applyTraction, si no el build).
+    Devuelve el dict para el parche, o None si ya esta parcheado."""
+    src = read(ruta)
+    print("== Pre-vuelo: CarCreator.create (%s) ==" % ruta)
+    if APPLY in src:
+        n = src.count(APPLY)
+        if n != 1:
+            fail("CarCreator: BajarPng.apply aparece %d veces "
+                 "(se esperaba 0 o 1)" % n)
+        print("  ya parcheado (BajarPng.apply presente 1 vez)")
+        return None
+    lineas = src.splitlines()
+    metodos = metodo_rango_todos(lineas, RE_METHOD_CREATE)
+    if not metodos:
+        fail("CarCreator: no se hallo ningun create(...)")
+    terminal = None
+    for ini, fin in metodos:
+        if any(RE_BUILD_CALL in lineas[i]
+               for i in range(ini, fin + 1)):
+            if terminal is not None:
+                fail("CarCreator: hay mas de un create con "
+                     "CarBuilder.build (¿cual es el terminal?)")
+            terminal = (ini, fin)
+    if terminal is None:
+        fail("CarCreator: ningun create llama a CarBuilder.build")
+    ini, fin = terminal
+    # Ultimo eslabon de la cadena tras el build.
+    start = None
+    for aguja in ("CurvePicker;->applyCurve",
+                  "TractionPicker;->applyTraction",
+                  RE_BUILD_CALL):
+        for i in range(ini, fin + 1):
+            if aguja in lineas[i]:
+                if start is None or i > start:
+                    start = i
+    if start is None:
+        fail("CarCreator.create: no se hallo el build ni los "
+             "hooks de traccion/curva")
+    j = start + 1
+    while j <= fin and not RE_MOVE_RESULT.match(lineas[j]):
+        j += 1
+    if j > fin:
+        fail("CarCreator.create: no se hallo move-result-object "
+             "tras el ultimo hook del build")
+    rec_reg = RE_MOVE_RESULT.match(lineas[j]).group(1)
+    print("  OK [create terminal (lineas %d-%d), hook tras el "
+          "move-result-object de la linea %d, registro=%s]"
+          % (ini + 1, fin + 1, j + 1, rec_reg))
+    return {"ruta": ruta, "i_move": j, "rec_reg": rec_reg}
+
+
+def parchear_carcreator(info):
+    """Inserta el hook tras el move-result-object: apply(rec) y
+    move-result-object al mismo registro (patron traccion/curva).
+    No toca .locals (no hacen falta registros nuevos)."""
+    ruta = info["ruta"]
+    src = read(ruta)
+    if APPLY in src:
+        print("  CarCreator.create: ya parcheado, no se toca")
+        return False
+    lineas = src.splitlines()
+    j = info["i_move"]
+    m = RE_MOVE_RESULT.match(lineas[j])
+    if not m or m.group(1) != info["rec_reg"]:
+        fail("CarCreator.create: el move-result-object cambio "
+             "antes de parchear")
+    rec_reg = info["rec_reg"]
+    parche = (lineas[j] + "\n"
+              "\n"
+              "    # --- bajar PNG 5px (7 dic, idea de Melissa): el rin ---\n"
+              "    # y el nitro bajan 5 px con el cuerpo (BajarPng.apply) ---\n"
+              "    invoke-static {%s}, %s\n"
+              "\n"
+              "    move-result-object %s" % (rec_reg, APPLY, rec_reg))
+    lineas[j] = parche
+    nuevo = "\n".join(lineas) + "\n"
+    if nuevo.count(APPLY) != 1:
+        fail("CarCreator.create: verificacion: BajarPng.apply "
+             "quedo %d veces" % nuevo.count(APPLY))
+    backup(ruta, BAK)
+    write(ruta, nuevo)
+    print("  OK [CarCreator.create: BajarPng.apply(%s) tras el build]"
+          % rec_reg)
+    return True
+
+
+# ------------------------------------------------------------------
+# Compilar e instalar CarImages.java + BajarPng.java
+# ------------------------------------------------------------------
+def compilar_e_instalar():
+    print("== Compilar e instalar CarImages + BajarPng ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    d8 = os.path.join(home, "Android/build-tools/34.0.0/d8")
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/dex", exist_ok=True)
+    # Fuentes: el CarImages ya parcheado + la clase nueva.
+    shutil.copy2(JAVA_CARIMAGES, "java/src/com/mod/CarImages.java")
+    write(JAVA_BAJAR, BAJAR_PNG_JAVA)
+    shutil.copy2(JAVA_BAJAR, "java/src/com/mod/BajarPng.java")
+    stub_ip = os.path.join("java/stub/com/mod", "ImageProc.java")
+    with open(stub_ip, "w", encoding="utf-8") as f:
+        f.write(STUB_IMAGEPROC)
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write(STUB_CARBUILDER)
+    # Limpiar intermedios viejos de ESTAS clases (y de los stubs).
+    for pat in ("java/out/com/mod/CarImages*.class",
+                "java/out/com/mod/BajarPng*.class",
+                "java/out/com/mod/ImageProc.class",
+                "java/out/com/mod/CarBuilder.class",
+                "java/out/com/mod/CarBuilder$Rec.class",
+                "java/smali/com/mod/CarImages.smali",
+                "java/smali/com/mod/BajarPng.smali"):
+        for viejo in glob.glob(pat):
+            os.remove(viejo)
+    # CarImages.java: usa android.* -> con android.jar + stub.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-cp", android_jar,
+         "-d", "java/out", "java/src/com/mod/CarImages.java",
+         stub_ip], "javac CarImages")
+    # BajarPng.java: solo java.* + reflexion de com.mod -> sin
+    # android.jar (patron SubLogo.java), solo con el stub.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-d", "java/out", "java/src/com/mod/BajarPng.java",
+         stub_cb], "javac BajarPng")
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarImages*.class")
+        + glob.glob("java/out/com/mod/BajarPng*.class")))
+    print("  clases:", len(clases),
+          [os.path.basename(c) for c in clases])
+    if not any(os.path.basename(c) == "CarImages.class"
+               for c in clases):
+        fail("javac no produjo CarImages.class")
+    if not any(os.path.basename(c) == "BajarPng.class"
+               for c in clases):
+        fail("javac no produjo BajarPng.class")
+    run([d8, "--release", "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarImages.smali")
+        + glob.glob("java/smali/com/mod/BajarPng.smali")))
+    if not any(os.path.basename(s) == "CarImages.smali"
+               for s in smalis):
+        fail("baksmali no produjo CarImages.smali")
+    if not any(os.path.basename(s) == "BajarPng.smali"
+               for s in smalis):
+        fail("baksmali no produjo BajarPng.smali")
+    s_img = read(os.path.join("java/smali/com/mod",
+                              "CarImages.smali"))
+    for need in (MARKER_SMALI_IMG, "System;->arraycopy(",
+                 ".class public Lcom/mod/CarImages;"):
+        if need not in s_img:
+            fail("CarImages.smali no trae %s" % need)
+    s_bajar = read(os.path.join("java/smali/com/mod",
+                                "BajarPng.smali"))
+    for need in ("apply([B)[B",
+                 ".class public Lcom/mod/BajarPng;",
+                 "CarBuilder;->rec([BI)",
+                 "CarBuilder;->put([BII)V"):
+        if need not in s_bajar:
+            fail("BajarPng.smali no trae %s" % need)
+    if "Landroid/" in s_bajar:
+        fail("BajarPng.smali trae referencias android.* (el Java "
+             "deberia compilar sin android.jar)")
+    print("  OK [smali: CarImages (bajar5px) y BajarPng (apply), "
+          "%d clases]" % len(smalis))
+    os.makedirs(CLASES5_MOD, exist_ok=True)
+    for sm in smalis:
+        dst = os.path.join(CLASES5_MOD, os.path.basename(sm))
+        if os.path.exists(dst):
+            viejo = read(dst)
+            nuevo = read(sm)
+            if viejo == nuevo:
+                print("  ya instalado e identico:", dst)
+                continue
+            backup(dst, BAK)
+        shutil.copy2(sm, dst)
+        print("  instalado:", dst)
+    # Quitar del instalado los CarImages*/BajarPng*.smali que esta
+    # version YA NO PRODUCE (por si una anterior tenia inner).
+    producidos = {os.path.basename(s) for s in smalis}
+    for viejo in sorted(glob.glob(os.path.join(
+            CLASES5_MOD, "CarImages*.smali"))
+            + glob.glob(os.path.join(
+                CLASES5_MOD, "BajarPng*.smali"))):
+        if os.path.basename(viejo) not in producidos:
+            backup(viejo, BAK)
+            os.remove(viejo)
+            print("  quitado (ya no se produce):", viejo)
+
+
+def estado(carimages_java, carcreator):
+    """Mira lo INSTALADO: Java parcheado, smalis y hook."""
+    java_ok = False
+    if os.path.exists(carimages_java):
+        java_ok = MARKER_JAVA in read(carimages_java)
+    img_ok = False
+    p = os.path.join(CLASES5_MOD, "CarImages.smali")
+    if os.path.exists(p):
+        s = read(p)
+        img_ok = (".class public Lcom/mod/CarImages;" in s
+                  and MARKER_SMALI_IMG in s)
+    bajar_ok = False
+    p = os.path.join(CLASES5_MOD, "BajarPng.smali")
+    if os.path.exists(p):
+        s = read(p)
+        bajar_ok = (".class public Lcom/mod/BajarPng;" in s
+                    and "apply([B)[B" in s)
+    hook_ok = False
+    if os.path.exists(carcreator):
+        hook_ok = APPLY in read(carcreator)
+    return java_ok, img_ok, bajar_ok, hook_ok
+
+
+def main():
+    carimages_java = localizar_carimages_java()
+    carcreator = localizar(os.path.join("com/mod", "CarCreator.smali"))
+    print("CarImages.java: %s" % carimages_java)
+    print("CarCreator: %s" % carcreator)
+    pre_vuelo_general()
+    info_img = pre_vuelo_carimages(carimages_java)
+    info_create = pre_vuelo_carcreator(carcreator)
+    java_ok, img_ok, bajar_ok, hook_ok = estado(
+        carimages_java, carcreator)
+    print("Estado instalado: CarImages.java=%s CarImages.smali=%s "
+          "BajarPng=%s hookCarCreator=%s"
+          % (java_ok, img_ok, bajar_ok, hook_ok))
+    if java_ok and img_ok and bajar_ok and hook_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("  (no se recompilo ni reinstalo nada)")
+        return
+    if info_img is not None:
+        parchear_carimages(info_img)
+    if not (img_ok and bajar_ok):
+        compilar_e_instalar()
+    if info_create is not None:
+        parchear_carcreator(info_create)
+    # Verificacion final sobre lo INSTALADO.
+    java_ok2, img_ok2, bajar_ok2, hook_ok2 = estado(
+        carimages_java, carcreator)
+    if not java_ok2:
+        fail("verificacion final: CarImages.java no quedo "
+             "parcheado (bajar 5px)")
+    if not img_ok2:
+        fail("verificacion final: CarImages.smali (bajar 5px) no "
+             "quedo instalado")
+    if not bajar_ok2:
+        fail("verificacion final: BajarPng.smali no quedo "
+             "instalado")
+    if not hook_ok2:
+        fail("verificacion final: BajarPng.apply no quedo en "
+             "CarCreator.create")
+    print("LISTO. Marca: " + MARK)
+    print("  Siguiente: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,366 @@
+package com.mod;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.res.AssetManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import java.io.File;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+// Comparador de tamaños — MINI EDITOR DE IMAGENES (3 dic).
+// Ventana GRANDE (ya no ventanita). ARRIBA va NUESTRO auto (editable:
+// se mueve dentro del lienzo con los deslizadores X/Y) y ABAJO va el
+// ORIGINAL de referencia (fijo, solo para comparar), como la pantalla
+// de resultados (ganador arriba, perdedor abajo). Cada auto va en su
+// recuadro GRIS con LINEA BLANCA, como el editor web de nitro.
+// El lienzo manda el tamaño, no el bbox del contenido: al mover el
+// auto dentro del lienzo, los apendices (spoiler/antena) pueden salir
+// del lienzo sin aplanar ni achicar el auto. Los autos empiezan desde
+// ATRAS, asi que pegarlo mas atras dentro de su lienzo hace que el
+// nitro no salga separado cuando el auto es mas chico que el lienzo.
+// Los parametros de creacion los deja CarForm$5 en los estaticos cmp*.
+public class SizeCompare {
+
+    // static fields: parametros de CarCreator.create (los deja CarForm$5)
+    public static byte[] cmpBase;
+    public static String cmpRoute;
+    public static String cmpPhoto;
+    public static String cmpName;
+    public static String cmpBrand;
+    public static String cmpDesc;
+    public static int cmpI1;
+    public static int cmpI2;
+    public static float cmpF1;
+    public static int cmpI3;
+    public static float cmpF2;
+    public static String cmpSound;
+    public static String cmpLogo;
+    public static double cmpRear;
+    public static double cmpFront;
+    public static double cmpWheelY;
+    public static double cmpRimR;
+    public static boolean cmpIs4x4;
+    public static boolean cmpIs3Axle;
+    public static boolean cmpIsTruck;
+    public static int cmpNitroX;
+    public static int cmpNitroY;
+    public static String cmpTemplate;
+    public static String cmpRef;
+    public static String[] cmpRefs;
+    public static Spinner cmpRefSpinner;
+    public static Activity cmpAct;
+    public static Dialog cmpDlg;
+    public static ImageView cmpImgNew;
+    public static ImageView cmpImgTpl;
+    public static Button cmpBtnRefresh;
+    public static Button cmpBtnCreate;
+    public static Button cmpBtnBack;
+    public static Dialog cmpFormDlg;
+
+    // Mini editor: offset para mover NUESTRO auto dentro del lienzo (px
+    // del lienzo; +X = hacia adelante, +Y = hacia abajo). Se suma a las
+    // posiciones de ruedas y al nitro al regenerar y al crear.
+    public static int cmpOffX = 0;
+    public static int cmpOffY = 0;
+    public static TextView cmpLabOffX;
+    public static TextView cmpLabOffY;
+
+    static int dp(Activity a, int v) {
+        return (int) (v * a.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    // W/H del lienzo con fallback: si ImageProc.W/H aun son 0, la
+    // division daria NaN y el composeCar se saldria del arreglo.
+    static int canvasW() {
+        int w = ImageProc.W;
+        return w > 0 ? w : 272;
+    }
+
+    static int canvasH() {
+        int h = ImageProc.H;
+        return h > 0 ? h : 136;
+    }
+
+    static double offXFrac() {
+        return cmpOffX / (double) canvasW();
+    }
+
+    static double offYFrac() {
+        return cmpOffY / (double) canvasH();
+    }
+
+    // Alto del cuadro segun la proporcion REAL del lienzo, para
+    // que el borde blanco sea el limite real del lienzo y no un
+    // rectangulo alargado que confunda. El ancho es el de la pantalla
+    // menos margenes; el alto sale de ancho * H / W.
+    static int boxH(Activity act) {
+        android.util.DisplayMetrics dm = act.getResources().getDisplayMetrics();
+        int screenWdp = (int) (dm.widthPixels / dm.density);
+        int boxW = screenWdp - 48;
+        if (boxW < 200) boxW = 200;
+        int w = canvasW(), h = canvasH();
+        int bh = (int) (boxW * (double) h / (double) w);
+        if (bh < 120) bh = 120;
+        if (bh > 260) bh = 260;
+        return bh;
+    }
+
+    static LinearLayout.LayoutParams lp(int w, int h) {
+        return CarForm.lp(w, h);
+    }
+
+    public static void show(final Activity act) {
+        cmpAct = act;
+        cmpOffX = 0;
+        cmpOffY = 0;
+        Dialog dlg = new Dialog(act);
+        cmpDlg = dlg;
+        dlg.setTitle("Comparador de tamaño — mini editor");
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
+        int pad = dp(act, 12);
+        root.setPadding(pad, pad, pad, pad);
+
+        // --- ARRIBA: NUESTRO auto (editable) ---
+        TextView labNew = CarForm.label(act, "TU AUTO (nuevo) — muevelo dentro del lienzo");
+        labNew.setTextColor(Color.WHITE);
+        root.addView(labNew);
+        FrameLayout frameNew = new FrameLayout(act);
+        frameNew.setBackgroundColor(Color.WHITE);
+        int bw = dp(act, 3);
+        frameNew.setPadding(bw, bw, bw, bw);
+        cmpImgNew = new ImageView(act);
+        cmpImgNew.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        cmpImgNew.setBackgroundColor(0xFF808080);
+        frameNew.addView(cmpImgNew, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, boxH(act))));
+        root.addView(frameNew, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // --- Deslizadores para mover nuestro auto dentro del lienzo ---
+        TextView labMove = CarForm.label(act, "Mover dentro del lienzo (px) — suelta para actualizar");
+        labMove.setTextColor(Color.WHITE);
+        root.addView(labMove);
+        LinearLayout rowX = new LinearLayout(act);
+        rowX.setOrientation(LinearLayout.HORIZONTAL);
+        TextView tx = new TextView(act);
+        tx.setText("X: ");
+        tx.setTextColor(Color.WHITE);
+        rowX.addView(tx);
+        SeekBar sbX = new SeekBar(act);
+        sbX.setMax(200);
+        sbX.setProgress(100);
+        rowX.addView(sbX, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cmpLabOffX = new TextView(act);
+        cmpLabOffX.setText("0");
+        cmpLabOffX.setTextColor(Color.WHITE);
+        cmpLabOffX.setPadding(dp(act, 8), 0, 0, 0);
+        rowX.addView(cmpLabOffX);
+        root.addView(rowX);
+        LinearLayout rowY = new LinearLayout(act);
+        rowY.setOrientation(LinearLayout.HORIZONTAL);
+        TextView ty = new TextView(act);
+        ty.setText("Y: ");
+        ty.setTextColor(Color.WHITE);
+        rowY.addView(ty);
+        SeekBar sbY = new SeekBar(act);
+        sbY.setMax(200);
+        sbY.setProgress(100);
+        rowY.addView(sbY, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cmpLabOffY = new TextView(act);
+        cmpLabOffY.setText("0");
+        cmpLabOffY.setTextColor(Color.WHITE);
+        cmpLabOffY.setPadding(dp(act, 8), 0, 0, 0);
+        rowY.addView(cmpLabOffY);
+        root.addView(rowY);
+        sbX.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                cmpOffX = p - 100;
+                cmpLabOffX.setText(String.valueOf(cmpOffX));
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) { refreshPreview(); }
+        });
+        sbY.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                cmpOffY = p - 100;
+                cmpLabOffY.setText(String.valueOf(cmpOffY));
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) { refreshPreview(); }
+        });
+
+        // --- ABAJO: el ORIGINAL de referencia (fijo) ---
+        TextView labTpl = CarForm.label(act, "REFERENCIA (original)");
+        labTpl.setTextColor(Color.WHITE);
+        root.addView(labTpl);
+        FrameLayout frameTpl = new FrameLayout(act);
+        frameTpl.setBackgroundColor(Color.WHITE);
+        frameTpl.setPadding(bw, bw, bw, bw);
+        cmpImgTpl = new ImageView(act);
+        cmpImgTpl.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        cmpImgTpl.setBackgroundColor(0xFF808080);
+        frameTpl.addView(cmpImgTpl, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, boxH(act))));
+        root.addView(frameTpl, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(CarForm.label(act, "Referencia"));
+        buildRefSpinner(root, act);
+        CarForm.buildSizeSelector(root, act);
+
+        LinearLayout btns = new LinearLayout(act);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        cmpBtnRefresh = new Button(act);
+        cmpBtnRefresh.setText("Actualizar");
+        cmpBtnRefresh.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { refreshPreview(); }
+        });
+        btns.addView(cmpBtnRefresh);
+        cmpBtnCreate = new Button(act);
+        cmpBtnCreate.setText("Crear auto");
+        cmpBtnCreate.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { doCreate(); }
+        });
+        btns.addView(cmpBtnCreate);
+        cmpBtnBack = new Button(act);
+        cmpBtnBack.setText("Volver");
+        cmpBtnBack.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { cmpDlg.dismiss(); }
+        });
+        btns.addView(cmpBtnBack);
+        root.addView(btns, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView sv = new ScrollView(act);
+        sv.addView(root);
+        dlg.setContentView(sv);
+        loadTemplate();
+        refreshPreview();
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+    }
+
+    public static void buildRefSpinner(LinearLayout root, Activity act) {
+        cmpRefs = new String[]{"Lotus_Elise_111s", "Golf_GTI", "Firestarter",
+                "Peterbilt", "Scirocco", "BMW_M3", "Impreza_P1", "McLaren_F1",
+                "Lamborghini_Gallardo", "Renault_Clio"};
+        List<String> labels = new ArrayList<String>();
+        labels.add("Elise (272x136)");
+        labels.add("Golf GTI (295x130)");
+        labels.add("Firestarter (368x172)");
+        labels.add("Peterbilt (470x239)");
+        labels.add("Scirocco (298x112)");
+        labels.add("BMW M3 (322x107)");
+        labels.add("Impreza P1 (305x120)");
+        labels.add("McLaren F1 (304x130)");
+        labels.add("Gallardo (301x130)");
+        labels.add("Clio (268x130)");
+        Spinner sp = new Spinner(act);
+        cmpRefSpinner = sp;
+        ArrayAdapter<String> ad = CarForm.whiteSpinnerAdapter(act, labels);
+        ad.setDropDownViewResource(0x1090009);
+        sp.setAdapter(ad);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                cmpRef = cmpRefs[pos];
+                loadTemplate();
+            }
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        cmpRef = cmpTemplate;
+        int sel = 0;
+        for (int i = 0; i < cmpRefs.length; i++) {
+            if (cmpRefs[i].equals(cmpTemplate)) { sel = i; break; }
+        }
+        sp.setSelection(sel);
+        root.addView(sp, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    public static void loadTemplate() {
+        try {
+            AssetManager am = cmpAct.getAssets();
+            String ref = cmpRef != null ? cmpRef : cmpTemplate;
+            InputStream is = am.open("graphics/cars/" + ref + "_Detail.png");
+            Bitmap b = BitmapFactory.decodeStream(is);
+            is.close();
+            cmpImgTpl.setImageBitmap(b);
+        } catch (Throwable t) {
+        }
+    }
+
+    // Regenera la vista previa de NUESTRO auto con el offset aplicado:
+    // el auto se mueve dentro del lienzo (las ruedas y el nitro se
+    // desplazan con el), y el lienzo (no el bbox) manda el tamaño.
+    public static void refreshPreview() {
+        try {
+            CarForm.applySize();
+            ImageProc.setCanvas(cmpIs4x4);
+            File cache = cmpAct.getCacheDir();
+            String dir = new File(cache, "cmp_preview").getAbsolutePath();
+            double offX = offXFrac();
+            double offY = offYFrac();
+            android.util.Log.e("SizeCompare", "refresh: W=" + ImageProc.W + " H=" + ImageProc.H + " offX=" + cmpOffX + " offY=" + cmpOffY + " rear=" + (cmpRear + offX) + " front=" + (cmpFront + offX) + " wheelY=" + (cmpWheelY + offY));
+            String e = CarImages.create(cmpPhoto, cmpName, dir,
+                    cmpRear + offX, cmpFront + offX, cmpWheelY + offY, cmpRimR);
+            if (e != null) {
+                CarForm.toast(cmpAct, e);
+                return;
+            }
+            Bitmap b = BitmapFactory.decodeFile(dir + "/" + cmpName + "_Detail.png");
+            cmpImgNew.setImageBitmap(b);
+        } catch (Throwable t) {
+        }
+    }
+
+    public static void doCreate() {
+        CarForm.applySize();
+        double offX = offXFrac();
+        double offY = offYFrac();
+        String e = CarCreator.create(cmpBase, cmpRoute, cmpPhoto, cmpName,
+                cmpBrand, cmpDesc, cmpI1, cmpI2, cmpF1, cmpI3, cmpF2,
+                cmpSound, cmpLogo, cmpRear + offX, cmpFront + offX,
+                cmpWheelY + offY, cmpRimR, cmpIs4x4, cmpIs3Axle, cmpIsTruck,
+                cmpNitroX + cmpOffX, cmpNitroY + cmpOffY);
+        if (e != null) {
+            CarForm.toast(cmpAct, e);
+            return;
+        }
+        try {
+            Object o = cm.common.gdx.app.App.get(
+                    com.creativemobile.DragRacing.api.CarModelData.class);
+            ((com.creativemobile.DragRacing.api.CarModelData) o).reload();
+        } catch (Throwable t) {
+        }
+        cmpDlg.dismiss();
+        if (cmpFormDlg != null) cmpFormDlg.dismiss();
+        new AlertDialog.Builder(cmpAct).setTitle("Auto creado")
+                .setMessage("Creado: " + cmpName + " con plantilla " + cmpTemplate
+                        + ". Sal de la agencia hacia el garage o el menu principal y vuelve a entrar aqui para ver los cambios.")
+                .show();
+    }
+}

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+EXPERIMENTO — RESIZE POR DISTANCIA DE RUEDAS (idea de Melissa, 5 dic 06:35):
+"que el generador use las ruedas del auto que toma como plantilla para
+forzar la imagen a esa distancia de ruedas."
+
+PROBLEMA:
+  Con resizeContent=TRUE (presets: Elise/Golf/Firestarter/Camion/
+  Personalizado), composeCar pone carScale en Double.MAX_VALUE y la escala
+  es SOLO el ajuste por caja de contenido: min((W-8)/bboxW, (H-8)/bboxH).
+  La caja incluye el aire y los voladizos del PNG, asi que el auto se
+  comprime de mas o se estira de mas segun la foto, no segun sus ruedas.
+
+MECANISMO (verificado en el codigo):
+  - El juego fuerza la distancia de ruedas en el lienzo: carScale =
+    (FRONT_CX - REAR_CX) / (distancia de ruedas en la foto). En el lienzo
+    normal 400x162 la distancia objetivo es 204.2 px (97.9 -> 302.1).
+  - setCanvas() escala los centros de rueda EN PROPORCION al lienzo
+    elegido (customW/H): un preset Elise (272x136) da objetivo
+    204.2 * 272/400 = 138.8 px, o sea LA DISTANCIA DE RUEDAS DEL ELISE.
+    Elegir un preset = forzar a las ruedas de ese auto.
+  - Con resizeContent=FALSE, composeCar usa min(carScale, boxFit):
+    las ruedas mandan y la caja SOLO capa si el contenido no cabe en el
+    lienzo (seguridad, no cambia el tamano en fotos normales). La Escala
+    (sizeScale) sigue multiplicando como antes.
+
+FIX (minimo, una instruccion): en CarForm.applySize(), la rama de los
+  presets (:cond_elise, compartida por Elise/Golf/Firestarter/Camion/
+  Personalizado) ponia resizeContent=TRUE. Ahora pone FALSE. El lienzo
+  (customW/H) se sigue aplicando igual; solo cambia QUE manda la escala.
+  Plantilla (pos 0) y Seguir tipo (pos 1) ya eran FALSE (fix
+  instalar_plantilla_original.txt, confirmado 06:31); no se tocan.
+
+Archivos que toca (en dec_totalfix/):
+  smali_classes5/com/mod/CarForm.smali   (rama :cond_elise de applySize)
+Respaldo: CarForm.smali.antes_resize_ruedas (no se sobrescribe).
+Idempotente (marca: resize_ruedas). Aborto limpio si no se hallan
+las anclas (no escribe nada).
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_resize_ruedas.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego (Jetta, mismo PNG y valores, plantilla RX8):
+  - Con preset Elise: el Jetta sale del tamano del Elise POR SUS RUEDAS
+    (sin comprimirse ni estirarse por el aire del PNG).
+  - Con Plantilla: igual que antes (ya funcionaba).
+  - El nitro en presets puede seguir desfasado por la proporcion de
+    lienzos (ver instalar_nitro_resize.txt, Parte B).
+"""
+import os, re, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+CF = os.path.join(BASE, "CarForm.smali")
+MARK = "resize_ruedas"
+BAK = CF + ".antes_resize_ruedas"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+print("== Experimento: resize por distancia de ruedas (presets) ==")
+if not os.path.exists(CF):
+    print("ERROR: no esta", CF)
+    sys.exit(1)
+
+s = read(CF)
+a = s.find(".method public static applySize()V")
+if a < 0:
+    print("ERROR: no se hallo applySize() en CarForm.smali")
+    print("  (la build no es la esperada; no se cambio nada)")
+    sys.exit(1)
+b = s.find(".end method", a)
+if b < 0:
+    print("ERROR: no se hallo el fin de applySize()")
+    sys.exit(1)
+body = s[a:b]
+
+if MARK in body:
+    print("  ya esta aplicado (marca %s en applySize), no se cambia nada" % MARK)
+    print("LISTO (sin cambios).")
+    sys.exit(0)
+
+# Ancla: la rama de presets. :cond_elise pone resizeContent=TRUE (v1=0x1)
+# y de ahi caen Elise/Golf/Firestarter/Camion/Personalizado. El regex
+# tolera lineas en blanco entre instrucciones.
+pat = re.compile(
+    r"(:cond_elise\s+const/4 v1, 0x1\s+"
+    r"sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z)",
+)
+m = pat.search(body)
+if not m:
+    print("ERROR: no se hallo la rama :cond_elise con resizeContent=TRUE en applySize()")
+    print("  (la build no es la esperada; no se cambio nada)")
+    sys.exit(1)
+if len(pat.findall(body)) != 1:
+    print("ERROR: el ancla aparece %d veces en applySize() (se esperaba 1)" % len(pat.findall(body)))
+    sys.exit(1)
+
+# Respaldo (no se sobrescribe)
+if not os.path.exists(BAK):
+    shutil.copy2(CF, BAK)
+    print("  respaldo:", BAK)
+else:
+    print("  respaldo ya existe:", BAK)
+
+NEW_BLOCK = (
+    ":cond_elise\n"
+    "    # --- resize_ruedas: presets por ruedas, no por caja ---\n"
+    "    # La escala la manda carScale (distancia de ruedas del lienzo\n"
+    "    # elegido, o sea del auto del preset); la caja solo capa si no\n"
+    "    # cabe. Antes era TRUE y la caja mandaba sola: el PNG se\n"
+    "    # comprimia/estiraba por su aire y sus voladizos.\n"
+    "    const/4 v1, 0x0\n"
+    "\n"
+    "    sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z"
+)
+new_body = body[:m.start(1)] + NEW_BLOCK + body[m.end(1):]
+s = s[:a] + new_body + s[b:]
+write(CF, s)
+
+# Verificacion
+s2 = read(CF)
+a2 = s2.find(".method public static applySize()V")
+b2 = s2.find(".end method", a2)
+body2 = s2[a2:b2]
+ok = (
+    MARK in body2
+    and ":cond_elise" in body2
+    and re.search(
+        r":cond_elise\s+# --- resize_ruedas.*?const/4 v1, 0x0\s+"
+        r"sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z",
+        body2, re.DOTALL,
+    ) is not None
+)
+if not ok:
+    print("ERROR: la verificacion de applySize fallo tras parchear")
+    print("  Restaura el respaldo:", BAK)
+    sys.exit(1)
+print("  OK [applySize :cond_elise: presets con resizeContent=FALSE]")
+print("LISTO. Marca:", MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego (Jetta, mismo PNG y valores):")
+print("  - preset Elise/Golf: el auto sale del tamano del preset POR SUS RUEDAS.")
+print("  - Plantilla: igual que antes (ya funcionaba).")
+print("  - El nitro en presets se arregla con instalar_nitro_resize.txt (Parte B).")

@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+renombrar_originales.txt - renombra los nombres visibles (desc) y
+3 logos de los 110 originales en dec_totalfix/assets/cars.bin
+(7 dic 2026).
+
+Que hace:
+  - Para cada idx que cambia, escribe el desc nuevo y/o el logo
+    nuevo en el registro. El interno (carName) NO se toca, ni el
+    precio, ni la curva, ni las marchas, ni el nitro, ni el fx.
+  - Como el largo de un texto es conteo de BYTES (UTF-16-LE) y
+    casi todos los visibles nuevos son MAS CORTOS, los registros
+    cambian de tamano: el script RECONSTRUYE el cars.bin completo
+    re-serializando cada registro (NO parchea in situ).
+  - Copia las 3 imagenes de logo nuevas en
+    dec_totalfix/assets/graphics/logos/ (AR.png -> "Alfa Romeo.png",
+    AM.png -> "Aston Martin.png", MB.png -> "Mercedes Benz.png").
+    Si el destino ya existe, no lo toca; si la fuente no existe,
+    ABORTA.
+  - Respaldo: dec_totalfix/assets/cars.bin.antes_renombrar
+    (si ya existe, no lo sobrescribe: aborta y avisa).
+  - Pre-vuelo: verifica que cada interno exista en el idx esperado
+    y que el visible/logo actual coincida con lo esperado antes de
+    escribir (abortar limpio si no cuadra).
+
+Tabla de cambios (ver cambios_nombres_110.txt): 75 autos cambian
+(74 de visible, 6 de logo, 5 de ambos). 35 sin cambio.
+Correccion de typo: "Mercedez Benz" (Melissa) -> "Mercedes Benz".
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/renombrar_originales.txt
+Despues:
+  python3 trabajo/listar_carsbin_visible.txt dec_totalfix/assets/cars.bin
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os
+import shutil
+import struct
+import sys
+
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+BACKUP = "dec_totalfix/assets/cars.bin.antes_renombrar"
+LOGOS_DIR = "dec_totalfix/assets/graphics/logos"
+
+# (idx, interno, visible_actual, visible_nuevo, logo_actual, logo_nuevo)
+# Solo los que cambian. El interno NO cambia.
+CAMBIOS = [
+(0, "BMW_M3", "BMW M3 E92", "M3 E92", "BMW", "BMW"),
+(1, "MB_CLS_63", "Mercedes-Benz CLS63 AMG", "CLS63 AMG", "MB", "Mercedes Benz"),
+(2, "Porsche_911", "Porsche 911 Carrera 997", "911 Carrera 997", "Porsche", "Porsche"),
+(3, "Toyota_Supra", "Toyota Supra Mk4 TT", "Supra Mk4 TT", "Toyota", "Toyota"),
+(4, "Lotus_Elise_111s", "CM E111s", "Elise", "Lotus", "Lotus"),
+(5, "Dodge_Challenger_440", "Dodge Challenger 440 V8", "Challenger 440 V8", "Dodge", "Dodge"),
+(6, "Renault_Clio", "Renault Clio V6 Sport", "Clio V6 Sport", "Renault", "Renault"),
+(7, "Mazda_RX8", "Mazda RX-8", "RX-8", "Mazda", "Mazda"),
+(8, "Alfa_Romeo_GT", "Alfa Romeo GT 3.2 V6", "GT 3.2 V6", "AR", "Alfa Romeo"),
+(9, "Golf_GTI", "VW GTI VI", "GTI VI", "VW", "VW"),
+(10, "Ford_Mustang_429", "Ford Mustang BOSS 429", "Mustang BOSS 429", "Ford", "Ford"),
+(11, "Nissan_Skyline", "Nissan Skyline GT-R R34", "Skyline GT-R R34", "Nissan", "Nissan"),
+(13, "Alfa_Romeo_8C", "Alfa Romeo 8C Competizione", "8C Competizione", "AR", "Alfa Romeo"),
+(14, "Aston_Martin_One_77", "CM One", "One 77", "AM", "Aston Martin"),
+(15, "BMW_M6", "BMW M6 F13", "M6 F13", "BMW", "BMW"),
+(16, "Brabus_700_Biturbo", "MB Brabus SLS 700", "Brabus SLS 700", "MB", "Mercedes Benz"),
+(17, "Callaway_C16", "Callaway C16", "C16", "Callaway", "Callaway"),
+(18, "Ferrari_599_GTO", "Ferrari 599 GTO", "599 GTO", "Ferrari", "Ferrari"),
+(21, "Gumpert_Apollo_Sport", "Gumpert Apollo Sport", "Apollo Sport", "Gumpert", "Gumpert"),
+(22, "Ford_GT", "Ford GT", "GT 2005", "Ford", "Ford"),
+(23, "Ford_RS200_Evolution", "Ford RS200 Evolution", "RS200 Evolution", "Ford", "Ford"),
+(24, "Mercedes_Benz_SLR_McLaren_Hamann", "Mercedes-Benz SLR Hamann", "Mercedes-Benz SLR Hamann", "MB", "Mercedes Benz"),
+(25, "Koenigsegg_Agera_R", "Koenigsegg Agera R", "Agera R", "Koenigsegg", "Koenigsegg"),
+(26, "Maserati_MC12_Corsa", "Maserati MC12 Corsa", "MC12 Corsa", "Maserati", "Maserati"),
+(27, "SSC_Ultimate_Aero_TT", "SSC Ultimate Aero", "Ultimate Aero", "SSC", "SSC"),
+(28, "Bugatti_Veyron", "Bugatti Veyron 16.4", "Veyron 16.4", "Bugatti", "Bugatti"),
+(30, "Saleen_S7", "Saleen S7 Twin Turbo", "S7 Twin Turbo", "Saleen", "Saleen"),
+(31, "Viper_SRT_10", "Dodge Viper SRT-10", "Viper SRT-10", "Dodge", "Dodge"),
+(32, "Hennessey_Venom_GT", "Hennessey\u00ae Venom GT\u00ae", "Venom GT\u00ae", "Hennessey", "Hennessey"),
+(33, "Nissan_GTR", "Nissan GT-R R35", "GT-R R35", "Nissan", "Nissan"),
+(35, "Lancer_Evo_X", "Mitsubishi Lancer Evo X FQ-400", "Lancer Evo X FQ-400", "Mitsubishi", "Mitsubishi"),
+(36, "Bugatti_Veyron_16_SS", "Bugatti Veyron 16.4 Super Sport", "16.4 Super Sport", "Bugatti", "Bugatti"),
+(37, "Carrera_GT", "Porsche Carrera GT", "Carrera GT", "Porsche", "Porsche"),
+(38, "Honda_NSX_Type_R", "Honda NSX-R", "NSX-R", "Honda", "Honda"),
+(39, "BMW_E36", "BMW 328is E36", "328is E36", "BMW", "BMW"),
+(40, "Shelby_GT500", "Ford Shelby GT500", "Shelby GT500", "Ford", "Ford"),
+(41, "Honda_Integra", "Honda Integra Type R DC2", "Integra Type R DC2", "Honda", "Honda"),
+(42, "Impreza_P1", "Subaru Impreza P1", "Impreza P1", "Subaru", "Subaru"),
+(43, "Mustang_Cobra", "Ford Mustang SVT Cobra", "Mustang SVT Cobra", "Ford", "Ford"),
+(44, "Corvette_ZR1", "Chevrolet Corvette C6 ZR1", "Corvette C6 ZR1", "Chevrolet", "Chevrolet"),
+(46, "Zonda_R", "Pagani Zonda R", "Zonda R", "Pagani", "Pagani"),
+(47, "Dodge_Charger", "Dodge Charger SRT8", "Charger SRT8", "Dodge", "Dodge"),
+(48, "Dodge_SRT", "Dodge SRT-4", "Dodge Neon SRT-4", "Dodge", "Dodge"),
+(49, "Lamborghini_Murcielago", "Lamborghini Murcielago LP 670-4 SuperVeloce", "Murcielago LP 670-4 SuperVeloce", "Lamborghini", "Lamborghini"),
+(50, "9ff_GT9", "Porsche 9ff GT9-R", "9ff GT9-R", "Porsche", "Porsche"),
+(51, "Pontiac_Firebird", "Pontiac Firebird Trans Am WS6", "Firebird Trans Am WS6", "Pontiac", "Pontiac"),
+(52, "Camaro_ZL1", "Chevrolet Camaro ZL1", "Camaro ZL1", "Chevrolet", "Chevrolet"),
+(53, "McLaren_F1", "CM F1", "F1", "McLaren", "McLaren"),
+(54, "Ferrari_FXX", "Ferrari FXX Evoluzione", "FXX Evoluzione", "Ferrari", "Ferrari"),
+(55, "Pontiac_GTO", "Pontiac GTO", "GTO", "Pontiac", "Pontiac"),
+(56, "Tuatara", "SSC Tuatara", "Tuatara", "SSC", "SSC"),
+(57, "Saleen_S5S", "Saleen S5S Raptor", "S5S Raptor", "Saleen", "Saleen"),
+(58, "Mazda_RX7", "Mazda RX-7", "RX-7", "Mazda", "Mazda"),
+(59, "Nissan_370Z", "Nissan 370Z", "370Z", "Nissan", "Nissan"),
+(60, "Nissan_370Z_Nismo", "Nissan NISMO 370Z", "370Z Nismo Z-Tune", "Nissan", "Nissan"),
+(61, "BMW_M5_E60", "BMW M5 E60", "M5 E60", "BMW", "BMW"),
+(62, "Mazda_MX5", "Mazda MX-5", "MX-5", "Mazda", "Mazda"),
+(63, "BMW_Z4_M", "BMW Z4 sDrive35is", "Z4 sDrive35is", "BMW", "BMW"),
+(64, "CCX_Xmas", "Koenigsegg CCX Limited Edition", "CCX Limited Edition", "Koenigsegg", "Koenigsegg"),
+(65, "Camaro_SS", "Chevrolet Camaro SS", "Camaro SS", "Chevrolet", "Chevrolet"),
+(67, "Camaro_Challenge", "Camaro SS Competition", "SS Competition", "Chevrolet", "Chevrolet"),
+(68, "VW_R50", "Volkswagen Touareg R50", "Touareg R50", "VW", "VW"),
+(69, "xkrsp", "Jaguar XKR-S PE", "XKR-S PE", "Jaguar", "Jaguar"),
+(70, "XJ220", "Jaguar XJ220", "XJ220", "Jaguar", "Jaguar"),
+(71, "Nissan_Silvia", "Nissan Silvia Spec R", "Silvia Spec R", "Nissan", "Nissan"),
+(72, "BMW_M4", "BMW M4 F32", "M4 F32", "BMW", "BMW"),
+(73, "Firestarter", "CM Turbo RV", "Turbo RV", "CM", "CM"),
+(74, "bmw_135i", "BMW 135i Coupe", "135i Coupe", "BMW", "BMW"),
+(75, "BMW X5M", "X3M", "X5M", "BMW", "BMW"),
+(76, "Dodge RAM SRT", "Ram SRT-10", "SRT-10", "Dodge", "Dodge"),
+(87, "Bowler Nemesis", "Bowler Nemesis", "Nemesis", "LR", "LR"),
+(97, "Cashplay", "RAM SRT-10", "SRT-10 Cashplay", "Dodge", "Dodge"),
+(98, "Daycab", "Daycab", "Cascadia", "Kenworth", "Kenworth"),
+(99, "Peterbilt", "Peterbilt", "579", "Peterbilt", "Peterbilt"),
+(101, "Thor", "Thor", "AeroStar", "Kenworth", "Kenworth"),
+]
+
+# Imagenes de logo nuevas: (destino, fuente). Se copian tal cual.
+LOGOS_NUEVOS = [
+    ("Alfa Romeo.png", "AR.png"),
+    ("Aston Martin.png", "AM.png"),
+    ("Mercedes Benz.png", "MB.png"),
+]
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    sys.exit(1)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def write_utf(s):
+    b = s.encode('utf-16-le')
+    return struct.pack('>H', len(b)) + b
+
+
+def parse_record(d, o):
+    """Devuelve (interno, visible, logo, inicio, fin, rango_desc, rango_logo).
+    Los rangos son (inicio, fin) en bytes del string COMPLETO (con su
+    prefijo de 2 bytes), para poder reemplazarlo al re-serializar."""
+    inicio = o
+    interno, o = read_utf(d, o)
+    ini_desc = o
+    visible, o = read_utf(d, o)
+    desc_rango = (ini_desc, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    ini_logo = o
+    logo, o = read_utf(d, o)
+    logo_rango = (ini_logo, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return interno, visible, logo, inicio, o, desc_rango, logo_rango
+
+
+def main():
+    if not os.path.isfile(CARS_BIN):
+        fail("no esta %s" % CARS_BIN)
+    if os.path.exists(BACKUP):
+        fail("ya existe el respaldo %s: borralo o renombralo a mano "
+             "(con su propio respaldo) si quieres volver a correr" % BACKUP)
+    d = open(CARS_BIN, 'rb').read()
+    count = struct.unpack_from('<I', d, 8)[0]
+    if count != 110:
+        fail("conteo inesperado: %d (se esperaban 110)" % count)
+    print("== Pre-vuelo ==")
+    # 1) Logos nuevos: el destino no debe existir (si existe, no se
+    #    toca) y la fuente debe existir para copiarla.
+    for dst, src in LOGOS_NUEVOS:
+        pd = os.path.join(LOGOS_DIR, dst)
+        ps = os.path.join(LOGOS_DIR, src)
+        if os.path.exists(pd):
+            print("  logo %s ya existe, no se copia" % dst)
+        elif not os.path.isfile(ps):
+            fail("falta la imagen fuente %s para crear %s" % (ps, dst))
+        else:
+            print("  logo %s: se copiara de %s" % (dst, src))
+    # 2) Parsear los 110 y verificar cada cambio.
+    por_idx = {c[0]: c for c in CAMBIOS}
+    recs = []
+    o = 12
+    for k in range(count):
+        interno, visible, logo, ini, fin, dr, lr = parse_record(d, o)
+        recs.append((interno, visible, logo, ini, fin, dr, lr))
+        o = fin
+    if o != len(d):
+        fail("el parseo termino en %d de %d bytes (el cars.bin no "
+             "tiene el layout esperado)" % (o, len(d)))
+    for idx, interno, vis, nvis, logo, nlogo in CAMBIOS:
+        ri, rv, rl, _, _, _, _ = recs[idx]
+        if ri != interno:
+            fail("idx %d: interno %r, se esperaba %r" % (idx, ri, interno))
+        if rv.strip() != vis.strip():
+            fail("idx %d (%s): visible %r, se esperaba %r"
+                 % (idx, interno, rv, vis))
+        if rl != logo:
+            fail("idx %d (%s): logo %r, se esperaba %r"
+                 % (idx, interno, rl, logo))
+    print("  OK [110 registros parseados, %d cambios verificados]"
+          % len(CAMBIOS))
+    # 3) Respaldo.
+    shutil.copy2(CARS_BIN, BACKUP)
+    print("  respaldo: %s" % BACKUP)
+    # 4) Copiar las imagenes de logo nuevas.
+    for dst, src in LOGOS_NUEVOS:
+        pd = os.path.join(LOGOS_DIR, dst)
+        ps = os.path.join(LOGOS_DIR, src)
+        if not os.path.exists(pd):
+            shutil.copy2(ps, pd)
+            print("  logo copiado: %s <- %s (%d bytes)"
+                  % (dst, src, os.path.getsize(pd)))
+    # 5) Reconstruir el cars.bin.
+    out = bytearray()
+    out += d[:12]  # cabecera (incluye el conteo en offset 8)
+    for k in range(count):
+        interno, visible, logo, ini, fin, dr, lr = recs[k]
+        raw = d[ini:fin]
+        if k in por_idx:
+            _, _, _, nvis, _, nlogo = por_idx[k]
+            # Reemplazar el desc y el logo por sus rangos (de atras
+            # hacia adelante para no invalidar los offsets).
+            nuevo = bytearray(raw)
+            # logo (rango relativo al inicio del registro)
+            a = lr[0] - ini
+            b = lr[1] - ini
+            nuevo[a:b] = write_utf(nlogo)
+            # desc (rango relativo; el logo ya cambio de largo, pero
+            # el desc esta ANTES del logo, asi que su rango no se
+            # movio al reemplazar el logo).
+            a = dr[0] - ini
+            b = dr[1] - ini
+            nuevo[a:b] = write_utf(nvis)
+            raw = bytes(nuevo)
+        out += raw
+    open(CARS_BIN, 'wb').write(bytes(out))
+    print("  cars.bin reescrito: %d bytes (antes %d)"
+          % (len(out), len(d)))
+    # 6) Verificacion: releer con el mismo parser.
+    d2 = open(CARS_BIN, 'rb').read()
+    c2 = struct.unpack_from('<I', d2, 8)[0]
+    o = 12
+    for k in range(count):
+        interno, visible, logo, ini, fin, _, _ = parse_record(d2, o)
+        if k in por_idx:
+            _, _, _, nvis, _, nlogo = por_idx[k]
+            if visible != nvis or logo != nlogo:
+                fail("verificacion: idx %d quedo visible %r logo %r, "
+                     "se esperaba %r / %r"
+                     % (k, visible, logo, nvis, nlogo))
+        o = fin
+    if o != len(d2) or c2 != 110:
+        fail("verificacion: conteo %d o fin %d de %d" % (c2, o, len(d2)))
+    print("  OK [verificacion: 110 registros, %d cambios aplicados, "
+          "conteo 110]" % len(CAMBIOS))
+    print("LISTO. %d autos renombrados (%d visibles, %d logos)."
+          % (len(CAMBIOS),
+             sum(1 for c in CAMBIOS if c[2] != c[3]),
+             sum(1 for c in CAMBIOS if c[4] != c[5])))
+    print("  Siguiente: python3 trabajo/listar_carsbin_visible.txt %s"
+          % CARS_BIN)
+    print("  Luego: bash trabajo/construir-totalfix.txt && "
+          "adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

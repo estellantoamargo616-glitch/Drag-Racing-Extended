@@ -1,0 +1,19 @@
+#!/bin/bash
+# Construir el APK desde dec_totalfix/ (TotalFix = estable, 112 autos)
+# Uso (desde la carpeta del proyecto):  bash trabajo/construir-totalfix.txt
+# Produce: Drag_racing_totalfix.apk  (en la carpeta del proyecto)
+# Orden correcto para firma v2: apktool -> zipalign -> apksigner
+set -e
+P="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$P"
+BT=~/Android/build-tools/34.0.0
+echo "== apktool b dec_totalfix =="
+apktool b dec_totalfix -o Drag_racing_totalfix.apk --use-aapt2
+echo "== zipalign =="
+$BT/zipalign -f -p 4 Drag_racing_totalfix.apk Drag_racing_totalfix_aligned.apk
+mv Drag_racing_totalfix_aligned.apk Drag_racing_totalfix.apk
+echo "== apksigner (v1+v2) =="
+$BT/apksigner sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android Drag_racing_totalfix.apk
+$BT/apksigner verify --verbose Drag_racing_totalfix.apk 2>&1 | grep -i "verified\|v1\|v2" | head -5
+ls -la Drag_racing_totalfix.apk
+echo "FIRMA_OK"

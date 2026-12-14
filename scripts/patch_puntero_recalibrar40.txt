@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH PUNTERO RECALIBRAR 4,0 — el creador de nitro usa la referencia (4,0)
+del editor web (3 dic).
+Problema: el editor web ya quedo calibrado en Offset (4,0) y los 114 autos
+ya caen bien, pero el creador dentro del juego (WheelPicker$NitroView)
+todavia trae la calibracion vieja: flameL() = nitroX + 3.35 (por el
+parche +4) y setFlame() = l + 0.65, t + 5.5. Esos dos no coinciden
+entre si (difieren 4.0) ni con el editor web (4,0), asi que al generar
+un auto nuevo el nitro no cae donde se pone.
+Recalibracion a la referencia (4,0) del editor web:
+  flameL() = nitroX - 4.0f   (la flama se dibuja en nitroX - 4, como el editor)
+  flameT() = nitroY          (sin desplazamiento en Y)
+  setFlame(l, t): nitroX = l + 4.0f, nitroY = t
+  (la inversa exacta de flameL/flameT, como en el editor: Nueva = dibujado + (4,0))
+Se hace por constantes dentro de cada metodo (no se reescribe la
+estructura), asi no se rompen registros ni el clamp de setFlame.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_puntero_recalibrar40.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, re, shutil, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_recal40"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+if "recal40" in txt:
+    print("ERROR: la recalibracion 4,0 ya está aplicada"); sys.exit(1)
+if not os.path.exists(BAK):
+    shutil.copy2(P, BAK)
+    print("Respaldo:", BAK)
+
+def metodo(txt, nombre):
+    """Devuelve el match del metodo (head, body, tail) por su nombre."""
+    m = re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)",
+        txt, re.S)
+    return m
+
+def reemplazar_metodo(txt, nombre, fn):
+    m = metodo(txt, nombre)
+    if not m:
+        print(f"ERROR: no se halló el método {nombre}"); sys.exit(1)
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    nuevo_body, n = fn(body)
+    if n == 0:
+        print(f"ERROR: no se halló el patrón a cambiar dentro de {nombre}")
+        print("Cuerpo actual:")
+        print(body[:600])
+        sys.exit(1)
+    return txt[:m.start()] + head + nuevo_body + tail + txt[m.end():], n
+
+# ---------- 1) flameL(): -> (nitroX - 4) ----------
+# Caso A: flameL trae el +4 del parche offset4 (nitroX - 0.65 + 4).
+#   Cambiar 0.65f (0x3f266666) por 8.0f (0x41000000): -8 + 4 = -4.
+# Caso B: el +4 ya se revirtio (nitroX - 0.65).
+#   Cambiar 0.65f (0x3f266666) por 4.0f (0x40800000): -4.
+def fix_flameL(body):
+    tiene_mas4 = "0x40800000" in body
+    if tiene_mas4:
+        b2, n = re.subn(r"0x3f266666", "0x41000000", body, count=1)
+        print("  (flameL traía el +4: 0.65 -> 8.0, neto -8 + 4 = -4)")
+    else:
+        b2, n = re.subn(r"0x3f266666", "0x40800000", body, count=1)
+        print("  (flameL sin +4: 0.65 -> 4.0, neto -4)")
+    return b2, n
+txt, n = reemplazar_metodo(txt, "flameL", fix_flameL)
+print("OK [1/3] flameL(): nitroX - 4")
+
+# ---------- 2) flameT(): (nitroY - 5.5) -> (nitroY) ----------
+# Cambiar la constante 5.5f (0x40b00000) por 0.0f dentro de flameT.
+def fix_flameT(body):
+    b2, n = re.subn(r"0x40b00000", "0x00000000", body, count=1)
+    return b2, n
+txt, n = reemplazar_metodo(txt, "flameT", fix_flameT)
+print("OK [2/3] flameT(): nitroY")
+
+# ---------- 3) setFlame(): (l + 0.65, t + 5.5) -> (l + 4, t) ----------
+# Cambiar 0.65f -> 4.0f (0x40800000) y 5.5f -> 0.0f dentro de setFlame.
+def fix_setFlame(body):
+    b2, n1 = re.subn(r"0x3f266666", "0x40800000", body, count=1)
+    b3, n2 = re.subn(r"0x40b00000", "0x00000000", b2, count=1)
+    return b3, n1 + n2
+txt, n = reemplazar_metodo(txt, "setFlame", fix_setFlame)
+print("OK [3/3] setFlame(): (l + 4, t)")
+
+# Marcar el archivo para idempotencia: el texto "recal40" que busca arriba.
+# Lo dejamos en un comentario al inicio del archivo.
+txt = "# recal40: referencia (4,0) del editor web (3 dic)\n" + txt
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("PARCHE RECALIBRAR 4,0 APLICADO en", P)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Prueba: genera un auto nuevo y ponle el nitro en el escape — la flama")
+print("debe quedar JUSTO donde la pusiste, como en el editor web (Offset 4,0).")

@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# diagnosticar_21.txt - diagnostico de los 21 creados que salen en
+# blanco en el concesionario. SOLO LEE, no toca nada.
+#   1) Vuelca los campos clave de los 21 registros (precio, ints[2],
+#      clase, traccion, peso, wheelD, sonido, nitro, logo) y de 3
+#      originales buenos (RX8, Golf GTI, Impreza P1) para comparar.
+#   2) Revisa que los PNG de origen sean PNG validos (tamano y magia).
+#   3) Lista /sdcard/addcars/ del telefono con tamanos.
+#   4) Si el juego esta corriendo, vuelca el logcat filtrado.
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/diagnosticar_21.txt
+import os
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SRC_A_BIN = os.path.join(ROOT, "respaldo", "beta-7.2-fix", "dec_totalfix",
+                         "assets", "cars.bin")
+SRC_B_BIN = os.path.join(ROOT, "respaldo", "beta-0.1", "dec_totalfix",
+                         "assets", "cars.bin")
+SRC_A_BASE = os.path.join(ROOT, "respaldo", "beta-7.2-fix", "dec_totalfix")
+SRC_B_BASE = os.path.join(ROOT, "respaldo", "beta-0.1", "dec_totalfix")
+ACTUAL_BIN = os.path.join(ROOT, "dec_totalfix", "assets", "cars.bin")
+
+TARGETS = [
+    ("MonteCarlo_SS_MX", "A"), ("Golf_GTI_24", "A"),
+    ("Jesko_Attack", "A"), ("Jesko_Absolut", "A"),
+    ("CCGT", "A"), ("One_1", "A"), ("Golf_GTI_Mk1", "A"),
+    ("Vuhl_05_RR", "A"), ("MXT_Carbon", "A"),
+    ("Huayra_Ford", "A"), ("Huayra_Ford_A", "A"),
+    ("Huayra_Spyder", "A"), ("Huayra_Spyder_A", "A"),
+    ("GT_1966", "A"), ("GTE_1600s", "A"), ("GTB_S2", "A"),
+    ("GT_Red", "A"), ("GT_Cabrio", "A"), ("Regera", "A"),
+    ("VUHL_05", "B"), ("Mastretta_MXT", "B"),
+]
+ORIGINALES = [7, 9, 42]  # RX8, Golf GTI, Impreza P1
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record_full(d, o):
+    start = o
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    ints = struct.unpack_from('<10i', d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    gears = struct.unpack_from('<%df' % n, d, o + 4)
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 8 * m
+    fO = o
+    f = struct.unpack_from('<12f', d, o)
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    nitroX, nitroY = struct.unpack_from('<ii', d, o)
+    o += 20
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8
+    sound = struct.unpack_from('<7i', d, o)
+    o += 28 + 1 + 4
+    return {'name': name, 'desc': desc, 'logo': logo,
+            'precio': ints[0], 'ints2': ints[2], 'ints4': ints[4],
+            'clase': ints[6], 'traccion': ints[7], 'peso': ints[8],
+            'gears': gears, 'm': m, 'wheelD': f[0],
+            'X1': f[5], 'Y1': f[6], 'X2': f[7], 'Y2': f[8],
+            'nitro': (nitroX, nitroY), 'sound': sound,
+            'start': start, 'end': o}
+
+
+def parse_bin(data, count_off, rec_off):
+    count = struct.unpack_from('<I', data, count_off)[0]
+    recs = []
+    o = rec_off
+    for _ in range(count):
+        r = parse_record_full(data, o)
+        recs.append(r)
+        o = r['end']
+    return count, recs
+
+
+def linea(r):
+    return (f"{r['name']:<18} | desc={r['desc']:<28} | "
+            f"precio={r['precio']:<7} ints2={r['ints2']} "
+            f"ints4={r['ints4']} clase={r['clase']} "
+            f"traccion={r['traccion']} peso={r['peso']} | "
+            f"wheelD={r['wheelD']:.1f} X1={r['X1']:.0f} Y1={r['Y1']:.0f} "
+            f"X2={r['X2']:.0f} Y2={r['Y2']:.0f} | "
+            f"nitro={r['nitro']} sound={list(r['sound'])} | "
+            f"logo={r['logo']}")
+
+
+def adb(*args):
+    try:
+        p = subprocess.run(["adb"] + list(args), capture_output=True,
+                           text=True, timeout=120)
+        return p.stdout.strip(), p.stderr.strip(), p.returncode
+    except Exception as e:
+        return "", str(e), 1
+
+
+print("== Diagnostico de los 21 (campos del registro) ==")
+print("-- Originales buenos (referencia) --")
+data = open(ACTUAL_BIN, 'rb').read()
+_, recs = parse_bin(data, 8, 12)
+for i in ORIGINALES:
+    print(f"idx {i:3d} " + linea(recs[i]))
+
+print("-- Los 21 nuevos --")
+for path, base in ((SRC_A_BIN, SRC_A_BASE), (SRC_B_BIN, SRC_B_BASE)):
+    data = open(path, 'rb').read()
+    _, recs = parse_bin(data, 8, 12)
+    for r in recs[110:]:
+        print("idx>=110 " + linea(r))
+
+print()
+print("== PNG de origen (tamano y magia) ==")
+for name, fuente in TARGETS:
+    base = SRC_A_BASE if fuente == "A" else SRC_B_BASE
+    cars = os.path.join(base, "assets", "graphics", "cars")
+    for f in (name + ".png", name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png"):
+        p = os.path.join(cars, f)
+        if not os.path.exists(p):
+            print(f"  FALTA {f}")
+            continue
+        b = open(p, 'rb').read(8)
+        ok = "PNG ok" if b[:8] == b'\x89PNG\r\n\x1a\n' else "NO ES PNG"
+        print(f"  {f:<34} {os.path.getsize(p):>8} B  {ok}")
+
+print()
+print("== Telefono: /sdcard/addcars/ y /sdcard/addcars/assets/ ==")
+out, err, rc = adb("shell", "ls", "-l", "/sdcard/addcars/")
+if rc == 0:
+    print(out)
+else:
+    print(f"  no se pudo listar: {err}")
+out, err, rc = adb("shell", "ls", "-l", "/sdcard/addcars/assets/")
+if rc == 0:
+    print(out)
+    out2, _, _ = adb("shell", "ls", "/sdcard/addcars/assets/")
+    print(f"  archivos en assets/: "
+          f"{len(out2.splitlines()) if out2 else 0}")
+else:
+    print(f"  no se pudo listar assets/: {err}")
+out, _, _ = adb("shell", "ls", "/sdcard/addcars/")
+print(f"  archivos en addcars: {len(out.splitlines()) if out else 0}")
+
+print()
+print("== Logcat del juego (si esta corriendo) ==")
+out, _, _ = adb("shell", "pidof", "com.creativemobile.DragRacing")
+pid = out.strip()
+if not pid:
+    print("  el juego no esta corriendo; abrelo, ve al concesionario,")
+    print("  selecciona un Puma (que sale en blanco) y vuelve a correr")
+    print("  este script para capturar el logcat.")
+else:
+    out, err, rc = adb("logcat", "-d", "--pid=" + pid)
+    claves = ("carlot", "addassets", "texture", "bitmap", "exception",
+              "error", "filenotfound", "nullpointer", "gl_",
+              "montecarlo", "jesko", "regera", "puma", "pronello",
+              "vuhl", "mastretta", "golf_gti")
+    hits = [l for l in out.splitlines()
+            if any(k in l.lower() for k in claves)]
+    print(f"  pid {pid}, lineas filtradas: {len(hits)} "
+          f"(de {len(out.splitlines())})")
+    for l in hits[-60:]:
+        print("  " + l)
+print()
+print("FIN DEL DIAGNOSTICO")

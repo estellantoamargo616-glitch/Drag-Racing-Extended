@@ -1,0 +1,86 @@
+#!/bin/bash
+# Commit beta 6.2 (4 dic).
+# Respalda el estado actual (TotalFix estable, 128 autos) en respaldo/beta-6.2/:
+#  - el APK construido (Drag Racing Extended beta 6.2.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta62.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-6.2"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 6.2 =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 6.2.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 6.2.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 6.2 (4 dic 2026) - TotalFix estable, 128 autos.
+Base: beta 6.1 + botones CORRER / MI GARAGE para originales.
+
+1) BOTONES CORRER / MI GARAGE (idea de Melissa, 4 dic 05:22).
+   Problema: los ORIGINALES salian diferentes solo al darle a
+   CORRER desde el concesionario (desde el garage salian bien:
+   Clio->Bugatti, Skyline->Ford RS200, etc.).
+   Solucion: en el concesionario, para ORIGINALES, el boton
+   CORRER deja de correr y pasa a decir MI GARAGE: hace lo que
+   hacia el boton de la esquina (ir al garage), y ahi se le da
+   CORRER y sale bien. No importa tanto que auto caiga al abrir
+   el garage, ahi se busca el original que se quiere y se corre.
+   - CarLotView$4.click(): si el auto NO es generado, deja
+     puesto el indice (setSelectedIdx con car.getType()) y cambia
+     a MyGarageView con setNewView(..., false), igual que hacia
+     CarLotView$1. El garage lee SELECTED_CAR_IDX al abrir, asi
+     que abre con ese mismo auto. Los GENERADOS siguen igual
+     (getCarType + setHeroCar + ModeSelectionView).
+   - DealerGears.updateTestButton: el texto del boton pasa a
+     "CORRER" en generados y "MI GARAGE" en originales (por
+     reflexion sobre mBuyButton/mText; se llama en setCurrentCar
+     cada vez que cambia el auto).
+   - CarLotView.init: mToGarageButton (el MI GARAGE de la esquina
+     en el concesionario) se oculta con hide() al crearlo. En el
+     garage el boton AGENCIA NO se toca (vive en MyGarageView).
+   - Verificado en juego 06:09: "si todo bien".
+
+2) HORNEADO PRONELLO + PUMA (de la beta 6.1, 05:49).
+   - 9 creados a base: Huayra_Ford 119, Huayra_Ford_A 120,
+     Huayra_Spyder 121, Huayra_Spyder_A 122, GT_1966 123,
+     GTE_1600s 124, GTB_S2 125, GT_Red 126, GT_Cabrio 127.
+     cars.bin 119 -> 128 (54,696 B). cars_extra.bin vacio.
+   - Nitro finales: Huayra_Ford (71,87), Huayra_Ford_A (64,81),
+     Huayra_Spyder (87,85), Huayra_Spyder_A (92,86),
+     GT_1966 (-55,80), GTE_1600s (-56,76), GTB_S2 (-57,78),
+     GT_Red (-55,80), GT_Cabrio (-55,84).
+   - DealerGears.BASE_COUNT 119 -> 128; BAKED_GENERATED ya
+     tiene 18 horneados.
+
+3) PARCHE SIGUIENTE confirmado presente (05:55):
+   StarterPackManager linea 629, v5 0x8000000 -> 0xa000000.
+   La linea 522 (v2, 0x8000000) sigue sin parchear ni investigar.
+
+4) LIMITE 128 (hipotesis de Melissa, por verificar a fondo).
+   - Con 128 autos el tipo maximo es 127, el ultimo seguro en
+     byte con signo; un auto mas (tipo 128) caeria en el
+     desbordamiento que ya dio el crash Index -127 con el tipo 129.
+   - Melissa no cree que sea el tope: los horneados ya no viven
+     en el garage ni estan conectados al tuner original; lo que
+     lo rompia era el garage y el indice del tuner original, y
+     el tuner nuestro es aparte. Con 128, "todo aparentemente
+     bien" (05:52).
+
+5) Lo demas igual que beta 6.1 / beta 0.6: TemplatePicker
+   (selector manual de plantilla), parche SIGUIENTE, frontWheelY,
+   WheelPicker con corte de rueda/rin independiente, tuner propio
+   para generados (MEJORAS/CORRER), comparador beta-5.0 sin tocar,
+   selector de traccion (TractionPicker).
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 6.2 LISTO en $RESPALDO"
+ls -la "$RESPALDO"

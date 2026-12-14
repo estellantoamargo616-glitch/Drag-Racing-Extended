@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FASE 3 DEL EDITOR POST-CREACION: pellizcar y arrastrar en vivo.
+Base: beta 7.3 fix + simplificacion + Fase 1 v2.2 + Fase 2
+(VERIFICADA en juego 6 dic 13:12 con captura: el editor muestra
+el fondo del garage, el Tsuru alineado en la linea amarilla, el
+Impreza P1 al lado, cuadro punteado con cruces verdes, circulos
+en las ruedas y marcador del nitro; Melissa 13:14: "la vista esta
+siendo honesta", la escala del editor es CORRECTA).
+
+Lo que hace este instalador:
+  (1) Instala CarEditor.java (la vista ya es touchable) y
+      CarEditorView.java (onTouchEvent con el patron PickView:
+      2 dedos pellizcan el auto creado alrededor del punto medio,
+      1 dedo lo arrastra si agarra su bbox; la referencia NO se
+      mueve. Estado vivo (editS, editTx, editTy) en coordenadas
+      del lienzo, para la Fase 4. Lectura viva en pantalla: x,
+      dx, dy, distancia de ruedas y bbox).
+      SOLO VISUAL: sin guardar (Fase 4) ni RESTAURAR. VOLVER
+      cierra sin guardar.
+  (2) El parche de BrandListView.smali (v2, marca
+      careditor_fase1v2_2) YA ESTA APLICADO en dec_totalfix: este
+      instalador lo DETECTA y lo salta sin duplicar ni tocar
+      BrandListView. Solo reinstala las clases. Si por algun
+      motivo el parche NO estuviera, lo aplica igual que la v2
+      (ver instalar_careditor_fase1.txt).
+
+LECCION v2.2 (5 dic): javac produce varias clases (CarEditor,
+CarEditor$1 = Runnable del tap, CarEditor$2 = OnClickListener de
+la lista, CarEditor$3 = OnClickListener de VOLVER,
+CarEditor$Datos, CarEditorView) y d8/baksmali las sacan todas,
+pero hay que copiar TODAS las .smali al destino; si solo se copia
+el .smali principal, el tap revienta con NoClassDefFoundError.
+Este instalador EXIGE que cada .class de javac tenga su .smali
+instalado, o aborta sin copiar nada.
+
+No se tocan: CarForm, CarCreator, CarBuilder, SizeCompare,
+WheelPicker/NitroView, DealerGears, ImageProc, CarImages, cars.bin,
+precios, curvas, guardado, logos ni sonidos. No se borra, vende ni
+recrea ningun auto. La Fase 3 solo LEE y transforma EN PANTALLA:
+no escribe cars_extra.bin ni ningun PNG (eso es la Fase 4).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_careditor_fase3.txt
+  python3 trabajo/instalar_careditor_fase3.txt --solo-clase
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego:
+  - EDITAR AUTO -> lista de creados -> elegir Tsuru_GSR_2000.
+  - Se abre el editor con el fondo del garage, el Tsuru alineado
+    en la linea amarilla, el Impreza P1 al lado, cuadro punteado
+    con cruces verdes, circulos en las ruedas y marcador naranja
+    del nitro.
+  - VOLVER cierra el editor.
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+SOLO_CLASE = "--solo-clase" in sys.argv
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_fase3"
+
+BL_PATTERNS = [
+    "dec_totalfix/smali*/com/creativemobile/engine/view/BrandListView.smali",
+    "dec_totalfix/smali/com/creativemobile/engine/view/BrandListView.smali",
+]
+TAP = "Lcom/mod/Creator;->tap(Landroid/content/Context;)V"
+EDIT_TAP = "Lcom/mod/CarEditor;->tap(Landroid/content/Context;)V"
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def find_brandlist():
+    for pat in BL_PATTERNS:
+        hits = sorted(glob.glob(pat))
+        if hits:
+            return hits[0]
+    return None
+
+
+# ------------------------------------------------------------------ clase
+def instalar_clase():
+    print("== Instalar CarEditor.java + CarEditorView.java ==")
+    for src in (JAVA_EDITOR, JAVA_VIEW):
+        if not os.path.exists(src):
+            fail("no esta %s (baja %s a trabajo/)"
+                 % (src, os.path.basename(src)))
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd). La Fase 2/3 usa utf() y los campos fO/logoEnd
+    # (leerFx: nitro tras logo + 2 UTF vacios).
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados (el wildcard
+    # falla porque otros archivos necesitan stubs).
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    # LECCION v2.2 (5 dic): hay que copiar TODAS las .smali, no
+    # solo el .smali principal; si falta una interna, el tap
+    # revienta con NoClassDefFoundError. Se exige que CADA .class
+    # de javac tenga su .smali instalado.
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames()"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "onTouchEvent("),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, ".antes_careditor_fase3")
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+# ------------------------------------------------------- parche BrandList
+def _next_nonblank(lines, i):
+    while i < len(lines) and lines[i].strip() == "":
+        i += 1
+    return i
+
+
+def aplicar_parche(bl):
+    txt = read(bl)
+    if "frameEDITAR" in txt or "CarEditor;->tap(" in txt:
+        print("  el gancho CarEditor.tap YA esta aplicado (se salta "
+              "el parche smali)")
+        return False
+    lines = txt.split("\n")
+
+    # ---- ancla DIBUJO: const-string v3, "CREAR AUTO" (1 vez) ----
+    crear_idx = [i for i, ln in enumerate(lines)
+                 if re.search(r'const-string\s+v3,\s+"CREAR AUTO"', ln)]
+    if len(crear_idx) != 1:
+        fail('ancla dibujo: "CREAR AUTO" aparece %d veces '
+             '(se esperaba 1)' % len(crear_idx))
+    ci = crear_idx[0]
+    esperadas = [
+        r'const-string\s+v4,\s+""',
+        r'const-string\s+v5,\s+"frameCREAR"',
+        r'move-object\s+v0,\s+p0',
+        r'move-object\s+v1,\s+p1',
+        r'invoke-direct/range\s+\{v0\s*\.\.\s*v5\},\s+'
+        r'Lcom/creativemobile/engine/view/BrandListView;->addBlockWithText'
+        r'\(Lcm/graphics/EngineInterface;ILjava/lang/String;'
+        r'Ljava/lang/String;Ljava/lang/String;\)V',
+    ]
+    # El vivo trae lineas en blanco entre instrucciones: recoger
+    # las 5 siguientes NO vacias tras "CREAR AUTO".
+    nb = []
+    j = ci + 1
+    while j < len(lines) and len(nb) < 5:
+        if lines[j].strip() != "":
+            nb.append(j)
+        j += 1
+    if len(nb) != 5:
+        fail('ancla dibujo: tras "CREAR AUTO" no hay 5 lineas '
+             'no vacias')
+    for k, pat in enumerate(esperadas):
+        if not re.search(pat, lines[nb[k]]):
+            fail("ancla dibujo: linea %d no cuadra: %s"
+                 % (nb[k] + 1, lines[nb[k]].strip()))
+    inv_idx = nb[4]
+    j = _next_nonblank(lines, inv_idx + 1)
+    if j >= len(lines) or lines[j].strip() != ":cond_6":
+        fail("ancla dibujo: tras el addBlockWithText de CREAR AUTO "
+             "no viene :cond_6")
+
+    # ---- ancla TOQUE: Creator.tap (1 vez) ----
+    tap_idx = [i for i, ln in enumerate(lines) if TAP in ln]
+    if len(tap_idx) != 1:
+        fail("ancla toque: Creator;->tap( aparece %d veces "
+             "(se esperaba 1)" % len(tap_idx))
+    ti = tap_idx[0]
+    cs = None
+    for i in range(ti, -1, -1):
+        if re.search(r'const-string\s+v1,\s+"frameCREAR"', lines[i]):
+            cs = i
+            break
+    if cs is None:
+        fail('ancla toque: no hay const-string "frameCREAR" antes '
+             'de Creator.tap')
+    dentro = [i for i in range(cs, ti + 1)
+              if lines[i].strip() == "if-eqz v1, :cond_1"]
+    if len(dentro) != 2:
+        fail("ancla toque: en el bloque frameCREAR hay %d "
+             "'if-eqz v1, :cond_1' (se esperaban 2)" % len(dentro))
+    k = _next_nonblank(lines, ti + 1)
+    if k >= len(lines) or lines[k].strip() != "return-void":
+        fail("ancla toque: tras Creator.tap no viene return-void")
+    ret_idx = k
+    m = _next_nonblank(lines, ret_idx + 1)
+    if m < len(lines) and lines[m].strip().startswith(".line"):
+        m = _next_nonblank(lines, m + 1)
+    if m >= len(lines) or lines[m].strip() != ":cond_1":
+        fail("ancla toque: tras el return-void de CREAR no viene "
+             ":cond_1")
+    if ":cond_editar" in txt:
+        fail("ancla toque: ya existe :cond_editar (parche a medias?)")
+
+    # ---- aplicar: primero el TOQUE (esta despues en el archivo),
+    # luego el DIBUJO (los indices del dibujo no se mueven) ----
+    for i in dentro:
+        lines[i] = lines[i].replace("if-eqz v1, :cond_1",
+                                    "if-eqz v1, :cond_editar")
+    espejo = [
+        "    :cond_editar",
+        "    # --- careditor_fase1v2: toque casilla EDITAR AUTO "
+        "(espejo de frameCREAR) ---",
+        '    const-string v1, "frameEDITAR"',
+        "    invoke-virtual {p1, v1}, Lcm/graphics/EngineInterface;"
+        "->getSprite(Ljava/lang/String;)Lcm/graphics/ISprite;",
+        "    move-result-object v1",
+        "    if-eqz v1, :cond_1",
+        "    const/high16 v2, 0x41a00000    # 20.0f",
+        "    invoke-interface {v1, p2, p3, v2}, "
+        "Lcm/graphics/ISprite;->touchedIn(FFF)Z",
+        "    move-result v1",
+        "    if-eqz v1, :cond_1",
+        "    const/16 v1, 0xb",
+        "    invoke-static {v1}, Lcom/creativemobile/engine/"
+        "SoundManager;->playSound(I)V",
+        "    sget-object v1, Lcom/creativemobile/DragRacing/menus/"
+        "MainMenu;->instance:Lcom/creativemobile/DragRacing/menus/MainMenu;",
+        "    invoke-static {v1}, Lcom/mod/CarEditor;->tap"
+        "(Landroid/content/Context;)V",
+        "    return-void",
+    ]
+    lines[ret_idx + 1:ret_idx + 1] = espejo
+    dibujo = [
+        "    # --- careditor_fase1v2: casilla EDITAR AUTO junto a "
+        "CREAR AUTO ---",
+        "    add-int/lit8 v2, v2, 0x1",
+        '    const-string v3, "EDITAR AUTO"',
+        '    const-string v4, ""',
+        '    const-string v5, "frameEDITAR"',
+        "    move-object v0, p0",
+        "    move-object v1, p1",
+        "    invoke-direct/range {v0 .. v5}, "
+        "Lcom/creativemobile/engine/view/BrandListView;->addBlockWithText"
+        "(Lcm/graphics/EngineInterface;ILjava/lang/String;"
+        "Ljava/lang/String;Ljava/lang/String;)V",
+    ]
+    lines[inv_idx + 1:inv_idx + 1] = dibujo
+
+    out = "\n".join(lines)
+    if out.count("frameEDITAR") != 2:
+        fail("verificacion: frameEDITAR aparece %d veces "
+             "(se esperaban 2)" % out.count("frameEDITAR"))
+    if out.count("CarEditor;->tap(") != 1:
+        fail("verificacion: CarEditor;->tap( aparece %d veces "
+             "(se esperaba 1)" % out.count("CarEditor;->tap("))
+    if out.count(":cond_editar") != 3:
+        fail("verificacion: :cond_editar aparece %d veces "
+             "(se esperaban 3: 2 saltos + 1 etiqueta)"
+             % out.count(":cond_editar"))
+    backup(bl, ".antes_careditor_fase1v2")
+    write(bl, out)
+    print("  OK [init: frame EDITAR AUTO dibujado tras CREAR AUTO]")
+    print("  OK [touchUp: 2 saltos a :cond_editar + bloque espejo]")
+    return True
+
+
+print("== Fase 3 editor: pellizcar y arrastrar en vivo ==")
+print("  (pellizco de 2 dedos + arrastre de 1 dedo, solo en")
+print("   pantalla; la referencia no se mueve; sin guardar)")
+
+if SOLO_CLASE:
+    print("  (modo --solo-clase: solo compila+instala las clases)")
+    instalar_clase()
+    print("LISTO. Marca: " + MARK)
+    print("Ahora: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+    sys.exit(0)
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+
+bl = find_brandlist()
+if bl is None:
+    fail("no se hallo BrandListView.smali en "
+         "dec_totalfix/smali*/com/creativemobile/engine/view/ "
+         "(revisa en que dex vive)")
+
+print("  BrandListView: %s" % bl)
+if not aplicar_parche(bl):
+    print("  (parche BrandListView ya aplicado: solo se reinstalan "
+          "las clases CarEditor + CarEditorView)")
+instalar_clase()
+print("LISTO. Marca: " + MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt "
+      "&& adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - EDITAR AUTO -> lista de creados -> elegir "
+      "Tsuru_GSR_2000.")
+print("  - Pellizcar con 2 dedos: el Tsuru agranda/achica suave")
+print("    alrededor del punto medio; el cuadro, las cruces, las")
+print("    ruedas y el nitro se mueven con el; la lectura x/dx/dy")
+print("    se actualiza en vivo.")
+print("  - Arrastrar con 1 dedo sobre el auto: el Tsuru se mueve;")
+print("    el Impreza P1 NO se mueve.")
+print("  - VOLVER cierra sin guardar.")

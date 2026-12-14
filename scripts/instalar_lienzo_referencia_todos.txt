@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX COMBINADO: LIENZO "PLANTILLA" SIGUE A LA REFERENCIA + SPINNER CON TODOS LOS AUTOS.
+====================================================================================
+REEMPLAZA a instalar_lienzo_referencia.txt. NO CORRAS EL ANTERIOR; corre solo este.
+Este instalador hace AMBAS cosas en una sola corrida:
+  (A) CarForm.applySize pos 0 ("Plantilla"): usa la referencia del comparador
+      (SizeCompare.cmpRef) si hay una puesta; si no, la plantilla (cmpTemplate).
+  (B) SizeCompare.buildRefSpinner: la lista de referencias pasa de 10 autos
+      fijos a TODOS los autos de cars.bin (originales + horneados), cargados
+      con TemplatePicker.loadNames (el mismo metodo que usa el TemplatePicker
+      manual). El texto de cada entrada es el nombre interno (p.ej.
+      "Mazda_RX8"); sin dimensiones en el texto (leer 130 _Detail.png para
+      poner "WxH" seria lento y no hace falta: Melissa ya conoce los
+      tamanos de referencia).
+
+Por que hacia falta (B): el comparador solo listaba 10 autos fijos
+(Lotus_Elise_111s, Golf_GTI, Firestarter, Peterbilt, Scirocco, BMW_M3,
+Impreza_P1, McLaren_F1, Lamborghini_Gallardo, Renault_Clio). El Mazda RX8
+NO estaba, asi que no se podia elegir como referencia y el fix (A) no
+servia para el. Con (B), el RX8 y cualquier auto de cars.bin aparecen.
+
+Comportamiento que se conserva:
+  - cmpRef se inicializa a cmpTemplate al abrir el comparador (y se
+    preselecciona si esta en la lista; como la lista ahora es todos los
+    autos, siempre esta). El listener SizeCompare$4 sigue actualizando
+    cmpRef al elegir (indexa cmpRefs por posicion; la lista visible y
+    cmpRefs van en el mismo orden).
+  - Si loadNames falla (cars.bin ilegible), el spinner usa la lista fija
+    de 10 de siempre (fallback); no se rompe la UI.
+  - Un Spinner con ~130 entradas no es problema de rendimiento: es solo
+    una lista con scroll; la carga de cars.bin (~55 KB) es instantanea.
+  - No se toca pickTemplate/pickCamionTemplate (ni el parche de
+    auto-plantilla sin creados), ni CurvePicker, ni TractionPicker,
+    ni el toast, ni el NitroView.
+
+Uso (desde la carpeta del proyecto, donde esta dec_totalfix/):
+  python3 trabajo/instalar_lienzo_referencia_todos.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldos: dec_totalfix/smali_classes5/com/mod/CarForm.smali.antes_lienzo_ref
+           dec_totalfix/smali_classes5/com/mod/SizeCompare.smali.antes_lienzo_ref_todos
+Idempotente: si ya esta aplicado (una o ambas partes), lo dice y sale 0.
+Si la Parte A ya se aplico con el instalador anterior, se salta y solo
+se hace la Parte B.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+CF = os.path.join(BASE, "CarForm.smali")
+SC = os.path.join(BASE, "SizeCompare.smali")
+MARK_APPLYSIZE = "tpl_ref_ok"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def count_lines(body, frag):
+    return sum(1 for ln in body.splitlines() if frag in ln)
+
+print("== Fix combinado: lienzo sigue a la referencia + spinner con todos los autos ==")
+
+# ================= PARTE A: CarForm.applySize pos 0 =================
+print("== Parte A: lienzo Plantilla sigue a la referencia (CarForm.applySize) ==")
+if not os.path.exists(CF):
+    print("ERROR: no esta", CF)
+    sys.exit(1)
+
+bak_cf = CF + ".antes_lienzo_ref"
+if not os.path.exists(bak_cf):
+    shutil.copy2(CF, bak_cf)
+    print("  respaldo:", bak_cf)
+else:
+    print("  respaldo ya existe:", bak_cf)
+
+s = read(CF)
+a = s.find(".method public static applySize()V")
+if a < 0:
+    print("ERROR: no se hallo applySize() en CarForm.smali")
+    print("  (el metodo no existe en esta build; no se cambio nada)")
+    sys.exit(1)
+b = s.find(".end method", a)
+if b < 0:
+    print("ERROR: no se hallo el fin de applySize()")
+    sys.exit(1)
+body = s[a:b]
+
+if MARK_APPLYSIZE in body:
+    print("  ya esta aplicado (marca %s en applySize), no se cambia nada" % MARK_APPLYSIZE)
+else:
+    ANCHOR_GET = "    sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;"
+    n = s.count(ANCHOR_GET)
+    if n != 1:
+        print("ERROR: la lectura de cmpTemplate aparece %d veces en CarForm.smali (se esperaba 1)" % n)
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    if ANCHOR_GET not in body:
+        print("ERROR: la lectura de cmpTemplate no esta dentro de applySize()")
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    old = ANCHOR_GET + "\n\n    if-eqz v1, :cond_done"
+    if old not in body:
+        old = ANCHOR_GET + "\n    if-eqz v1, :cond_done"
+        if old not in body:
+            print("ERROR: no se hallo el bloque pos-0 (sget cmpTemplate + if-eqz :cond_done) en applySize()")
+            print("  (la build no es la esperada; no se cambio nada)")
+            sys.exit(1)
+    NEW = """    # --- lienzo Plantilla: usa la referencia del comparador (cmpRef) si hay una; si no, la plantilla (cmpTemplate) ---
+    sget-object v1, Lcom/mod/SizeCompare;->cmpRef:Ljava/lang/String;
+
+    if-nez v1, :tpl_ref_ok
+
+    sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;
+
+    :tpl_ref_ok
+    if-eqz v1, :cond_done"""
+    s = s.replace(old, NEW, 1)
+    write(CF, s)
+    s2 = read(CF)
+    a2 = s2.find(".method public static applySize()V")
+    b2 = s2.find(".end method", a2)
+    body2 = s2[a2:b2]
+    ok = (
+        count_lines(body2, "    :tpl_ref_ok") == 1
+        and count_lines(body2, "if-nez v1, :tpl_ref_ok") == 1
+        and count_lines(body2, "sget-object v1, Lcom/mod/SizeCompare;->cmpRef:Ljava/lang/String;") == 1
+        and count_lines(body2, "sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;") == 1
+        and "if-eqz v1, :cond_done" in body2
+    )
+    if not ok:
+        print("ERROR: la verificacion de applySize fallo tras parchear")
+        print("  Restaura el respaldo:", bak_cf)
+        sys.exit(1)
+    print("  OK [applySize pos 0: cmpRef ?? cmpTemplate]")
+
+# ================= PARTE B: SizeCompare.buildRefSpinner (todos los autos) =================
+# Metodo nuevo completo. Cambios respecto al original (beta-5.0):
+#  - Al inicio carga TODOS los nombres con TemplatePicker.loadNames(p1).
+#    Si la lista es null o vacia, cae al :cond_fixed (lista fija de 10).
+#  - Convierte la List a String[] (cmpRefs) en el mismo orden, y usa la
+#    propia List como lista visible del spinner (nombres internos).
+#  - La cola (:build_ui en adelante) es identica a la original: Spinner,
+#    adapter, listener SizeCompare$4, cmpRef = cmpTemplate, buscar
+#    posicion y preseleccionar, addView.
+#  - .locals sigue en 6 (v0-v5); el find loop reusa v1/v3/v4/v5 como antes.
+NEW_BUILDREF = """.method public static buildRefSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V
+    .locals 6
+
+    # --- refspinner_todos: referencias = TODOS los autos de cars.bin ---
+    # TemplatePicker.loadNames lee assets "cars.bin" (fallback
+    # /sdcard/addcars/cars.bin) y devuelve los nombres internos en orden.
+    # Si falla o viene vacia, se usa la lista fija de 10 de siempre.
+    invoke-static {p1}, Lcom/mod/TemplatePicker;->loadNames(Landroid/app/Activity;)Ljava/util/List;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_fixed
+
+    invoke-interface {v0}, Ljava/util/List;->size()I
+
+    move-result v1
+
+    if-lez v1, :cond_fixed
+
+    # List -> String[] (cmpRefs), mismo orden que la lista visible
+    new-array v2, v1, [Ljava/lang/String;
+
+    const/4 v3, 0x0
+
+    :loop_refs
+    if-ge v3, v1, :refs_done
+
+    invoke-interface {v0, v3}, Ljava/util/List;->get(I)Ljava/lang/Object;
+
+    move-result-object v4
+
+    check-cast v4, Ljava/lang/String;
+
+    aput-object v4, v2, v3
+
+    add-int/lit8 v3, v3, 0x1
+
+    goto :loop_refs
+
+    :refs_done
+    sput-object v2, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;
+
+    # la lista de nombres internos es la lista visible del spinner
+    move-object v1, v0
+
+    goto :build_ui
+
+    :cond_fixed
+    const/16 v0, 0xa
+
+    new-array v0, v0, [Ljava/lang/String;
+
+    const/4 v1, 0x0
+
+    const-string v2, "Lotus_Elise_111s"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x1
+
+    const-string v2, "Golf_GTI"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x2
+
+    const-string v2, "Firestarter"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x3
+
+    const-string v2, "Peterbilt"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x4
+
+    const-string v2, "Scirocco"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x5
+
+    const-string v2, "BMW_M3"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x6
+
+    const-string v2, "Impreza_P1"
+
+    aput-object v2, v0, v1
+
+    const/4 v1, 0x7
+
+    const-string v2, "McLaren_F1"
+
+    aput-object v2, v0, v1
+
+    const/16 v1, 0x8
+
+    const-string v2, "Lamborghini_Gallardo"
+
+    aput-object v2, v0, v1
+
+    const/16 v1, 0x9
+
+    const-string v2, "Renault_Clio"
+
+    aput-object v2, v0, v1
+
+    sput-object v0, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;
+
+    new-instance v1, Ljava/util/ArrayList;
+
+    invoke-direct {v1}, Ljava/util/ArrayList;-><init>()V
+
+    const-string v2, "Elise (272x136)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Golf GTI (295x130)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Firestarter (368x172)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Peterbilt (470x239)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Scirocco (298x112)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "BMW M3 (322x107)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Impreza P1 (305x120)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "McLaren F1 (304x130)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Gallardo (301x130)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v2, "Clio (268x130)"
+
+    invoke-virtual {v1, v2}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    :build_ui
+    new-instance v2, Landroid/widget/Spinner;
+
+    invoke-direct {v2, p1}, Landroid/widget/Spinner;-><init>(Landroid/content/Context;)V
+
+    sput-object v2, Lcom/mod/SizeCompare;->cmpRefSpinner:Landroid/widget/Spinner;
+
+    invoke-static {p1, v1}, Lcom/mod/CarForm;->whiteSpinnerAdapter(Landroid/app/Activity;Ljava/util/List;)Landroid/widget/ArrayAdapter;
+
+    move-result-object v1
+
+    const v3, 0x1090009
+
+    invoke-virtual {v1, v3}, Landroid/widget/ArrayAdapter;->setDropDownViewResource(I)V
+
+    invoke-virtual {v2, v1}, Landroid/widget/Spinner;->setAdapter(Landroid/widget/SpinnerAdapter;)V
+
+    new-instance v1, Lcom/mod/SizeCompare$4;
+
+    invoke-direct {v1}, Lcom/mod/SizeCompare$4;-><init>()V
+
+    invoke-virtual {v2, v1}, Landroid/widget/Spinner;->setOnItemSelectedListener(Landroid/widget/AdapterView$OnItemSelectedListener;)V
+
+    sget-object v1, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;
+
+    sput-object v1, Lcom/mod/SizeCompare;->cmpRef:Ljava/lang/String;
+
+    const/4 v1, 0x0
+
+    const/4 v3, 0x0
+
+    :goto_find
+    sget-object v4, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;
+
+    array-length v4, v4
+
+    if-ge v3, v4, :cond_find_done
+
+    sget-object v4, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;
+
+    aget-object v4, v4, v3
+
+    sget-object v5, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;
+
+    invoke-virtual {v4, v5}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v4
+
+    if-eqz v4, :cond_next
+
+    move v1, v3
+
+    goto :cond_find_done
+
+    :cond_next
+    add-int/lit8 v3, v3, 0x1
+
+    goto :goto_find
+
+    :cond_find_done
+    invoke-virtual {v2, v1}, Landroid/widget/Spinner;->setSelection(I)V
+
+    const/4 v1, -0x1
+
+    const/4 v3, -0x2
+
+    invoke-static {v1, v3}, Lcom/mod/CarForm;->lp(II)Landroid/widget/LinearLayout$LayoutParams;
+
+    move-result-object v1
+
+    invoke-virtual {p0, v2, v1}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    return-void
+.end method"""
+
+print("== Parte B: spinner de referencia con TODOS los autos (SizeCompare.buildRefSpinner) ==")
+if not os.path.exists(SC):
+    print("ERROR: no esta", SC)
+    sys.exit(1)
+
+bak_sc = SC + ".antes_lienzo_ref_todos"
+if not os.path.exists(bak_sc):
+    shutil.copy2(SC, bak_sc)
+    print("  respaldo:", bak_sc)
+else:
+    print("  respaldo ya existe:", bak_sc)
+
+t = read(SC)
+mstart = t.find(".method public static buildRefSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V")
+if mstart < 0:
+    print("ERROR: no se hallo buildRefSpinner() en SizeCompare.smali")
+    print("  (el metodo no existe en esta build; no se cambio nada)")
+    sys.exit(1)
+mend = t.find(".end method", mstart)
+if mend < 0:
+    print("ERROR: no se hallo el fin de buildRefSpinner()")
+    sys.exit(1)
+mend = mend + len(".end method")
+old_method = t[mstart:mend]
+
+if "TemplatePicker;->loadNames" in old_method:
+    print("  ya esta aplicado (buildRefSpinner ya carga todos los autos), no se cambia nada")
+else:
+    anchors = [
+        'const-string v2, "Lotus_Elise_111s"',
+        'const-string v2, "Renault_Clio"',
+        'const-string v2, "Elise (272x136)"',
+        'const-string v2, "Clio (268x130)"',
+        "whiteSpinnerAdapter",
+        "SizeCompare$4",
+        "sput-object v0, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;",
+    ]
+    missing = [a for a in anchors if a not in old_method]
+    if missing:
+        print("ERROR: buildRefSpinner no trae las anclas esperadas; faltan:")
+        for a in missing:
+            print("   -", a)
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    t = t[:mstart] + NEW_BUILDREF + t[mend:]
+    write(SC, t)
+    t2 = read(SC)
+    m2 = t2.find(".method public static buildRefSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V")
+    e2 = t2.find(".end method", m2)
+    body2 = t2[m2:e2]
+    ok = (
+        "TemplatePicker;->loadNames" in body2
+        and 'const-string v2, "Lotus_Elise_111s"' in body2
+        and "sput-object v2, Lcom/mod/SizeCompare;->cmpRefs:[Ljava/lang/String;" in body2
+        and "invoke-static {p1, v1}, Lcom/mod/CarForm;->whiteSpinnerAdapter" in body2
+        and ":build_ui" in body2
+        and ":cond_fixed" in body2
+        and ":loop_refs" in body2
+        and ":refs_done" in body2
+        and "refspinner_todos" in body2
+        and count_lines(body2, ".method public static buildRefSpinner") == 1
+    )
+    if not ok:
+        print("ERROR: la verificacion de buildRefSpinner fallo tras parchear")
+        print("  Restaura el respaldo:", bak_sc)
+        sys.exit(1)
+    print("  OK [buildRefSpinner: referencias = todos los autos de cars.bin]")
+
+print()
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Prueba: crea un auto con lienzo en 'Plantilla', abre el spinner de")
+print("referencia del comparador: ahora salen TODOS los autos (Mazda_RX8,")
+print("etc.). Elige el RX8 y genera: el auto debe salir del tamano del RX8")
+print("(el toast seguira diciendo la plantilla de stats, que es otra cosa).")
+print("NOTA: este instalador REEMPLAZA a instalar_lienzo_referencia.txt;")
+print("no corras el anterior (ya incluye su parche de applySize).")

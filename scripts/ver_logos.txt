@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Lista los logos (marcas) del cars.bin actual y cuantos autos tiene cada uno.
+Si un logo sale como numero o basura, ahi esta el problema de la lista de marcas.
+Uso: python3 trabajo/ver_logos.txt
+"""
+import struct, os
+from collections import Counter
+
+def u16(b, o): return struct.unpack_from(">H", b, o)[0]
+def utf(b, o):
+    n = u16(b, o); o += 2
+    s = b[o:o+n].decode("utf-16-le", "replace"); o += n
+    return s, o
+def i32(b, o): return struct.unpack_from("<i", b, o)[0]
+
+# Buscar cars.bin en dec_totalfix (assets/ es lo usual en apktool).
+candidatos = ["dec_totalfix/assets/cars.bin",
+              "dec_totalfix/res/raw/cars.bin"]
+ruta = next((c for c in candidatos if os.path.exists(c)), None)
+if not ruta:
+    raise SystemExit("no encontre cars.bin en dec_totalfix/assets/ ni dec_totalfix/res/raw/")
+print("leyendo:", ruta)
+d = open(ruta, "rb").read()
+n = struct.unpack_from("<i", d, 8)[0]
+print("autos:", n, "| tamano:", len(d), "B")
+o = 12
+logos = Counter()
+nombres = []
+for idx in range(n):
+    name, o = utf(d, o)
+    desc, o = utf(d, o)
+    o += 40  # bloque de 10 ints
+    ng = i32(d, o); o += 4 + ng * 4  # marchas
+    m = i32(d, o); o += 4 + m * 8    # curva
+    fO = o
+    o += 48  # 12 floats
+    o += 63
+    logo, o = utf(d, o)
+    _, o = utf(d, o)  # vacio
+    _, o = utf(d, o)  # vacio
+    o += 20  # nitroX, nitroY + 3 floats
+    _, o = utf(d, o)  # Wheel0
+    _, o = utf(d, o)  # Wheel0
+    o += 8
+    o += 28  # sonido
+    o += 1
+    o += 4
+    logos[logo] += 1
+    nombres.append((idx, name, logo))
+print("fin del parse en offset:", o, "| esperado:", len(d),
+      "| OK" if o == len(d) else "| DESCUADRE")
+print("--- marcas (logo : autos) ---")
+for l, c in sorted(logos.items()):
+    print(repr(l), ":", c)
+print("--- primeros 5 y ultimos 5 autos (idx, nombre, logo) ---")
+for t in nombres[:5] + nombres[-5:]:
+    print(t)

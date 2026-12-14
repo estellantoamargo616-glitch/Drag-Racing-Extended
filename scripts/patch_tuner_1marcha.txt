@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH TUNER 1 MARCHA (4 dic).
+El tuner (GenTuner) crea un slider por cada entrada de tunerGears:
+indice 0 = relacion final, 1..N = marchas. Para un auto de UNA sola
+marcha (tunerGears de largo 2: final + 1 marcha) no debe mostrar el
+slider de marcha, solo la final. Este parche salta la creacion del
+slider cuando el indice es 1 y el arreglo mide 2. Los datos no se
+tocan: la marcha queda guardada y se aplica en carrera; solo se
+oculta su slider. Para autos con 2+ marchas no cambia nada.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_tuner_1marcha.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/GenTuner.smali"
+BAK = P + ".antes_tuner1marcha"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+if "no_skip_gear" in txt:
+    print("YA ESTABA APLICADO en GenTuner.smali, no se toca nada")
+    sys.exit(0)
+
+if not os.path.exists(BAK):
+    with open(BAK, "w", encoding="utf-8", errors="replace") as f:
+        f.write(txt)
+    print("  OK backup", BAK)
+
+ancla = """    :loop_gear
+    sget-object v4, Lcom/mod/GenTuner;->tunerGears:[F
+
+    array-length v4, v4
+
+    if-ge v3, v4, :loop_done
+
+    if-nez v3, :label_gear"""
+if ancla not in txt:
+    print("ERROR: no se halló :loop_gear en GenTuner.smali")
+    print("El tuner cambió de forma; no se toca nada.")
+    sys.exit(1)
+
+nuevo = """    :loop_gear
+    sget-object v4, Lcom/mod/GenTuner;->tunerGears:[F
+
+    array-length v4, v4
+
+    if-ge v3, v4, :loop_done
+
+    # Una sola marcha: no mostrar slider de marcha, solo la final
+    sget-object v4, Lcom/mod/GenTuner;->tunerGears:[F
+
+    array-length v4, v4
+
+    const/4 v5, 0x2
+
+    if-ne v4, v5, :no_skip_gear
+
+    const/4 v5, 0x1
+
+    if-ne v3, v5, :no_skip_gear
+
+    add-int/lit8 v3, v3, 0x1
+
+    goto :loop_gear
+
+    :no_skip_gear
+    if-nez v3, :label_gear"""
+txt = txt.replace(ancla, nuevo, 1)
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("OK: el tuner ya no muestra slider de marcha con una sola velocidad")
+print("Construye e instala")

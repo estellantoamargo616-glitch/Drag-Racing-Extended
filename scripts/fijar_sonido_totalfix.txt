@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# fijar_sonido_totalfix.txt - arregla el sonido del Aston One-77 y el
+# Tuatara en dec_totalfix/assets/cars.bin (la base actual, TotalFix).
+#
+# El problema (25 nov, confirmado en juego): el MID (sonido de medias
+# RPM, donde el auto pasa la mayor parte de la carrera) apunta a un
+# archivo que NO existe en res/raw/:
+#   One-77 (idx 14): low 18, mid 5, high 18  -> falta engine_5_middle.ogg
+#   Tuatara (idx 56): low 15, mid 16, high 15 -> falta engine_16_middle.ogg
+# El fix que funciono (25 nov 03:53): cambiar SOLO el mid en cars.bin
+# a un set completo y ya registrado:
+#   One-77: mid 5 -> 18  (queda 18/18/18)
+#   Tuatara: mid 16 -> 2 (queda 15/2/15)
+# NO copiar .ogg nuevos a res/raw (apktool los mete en el APK pero NO
+# los registra en resources.arsc y el juego no los encuentra).
+#
+# Uso (desde la raiz del proyecto, sin argumentos):
+#   python3 trabajo/fijar_sonido_totalfix.txt
+# Si ya estan bien, lo dice y NO escribe nada. Si hay que arreglar,
+# hace respaldo en dec_totalfix/assets/cars.bin.antes_sonido y
+# escribe solo el mid de los dos autos (lo demas queda como estaba).
+import struct, sys, shutil
+
+def le(b, p):
+    return struct.unpack_from('<i', b, p)[0]
+
+def put(b, p, v):
+    struct.pack_into('<i', b, p, v)
+
+def utf_end(b, p):
+    n = (b[p] << 8) | b[p+1]
+    return p + 2 + n
+
+def text(b, p):
+    n = (b[p] << 8) | b[p+1]
+    return b[p+2:p+2+n].decode('utf-16-le', errors='replace')
+
+def rec_sound(b, p):
+    name = text(b, p)
+    descEnd = utf_end(b, utf_end(b, p))
+    nO = descEnd + 40
+    n = le(b, nO)
+    if n < 0 or n > 20:
+        return None
+    gO = nO + 4
+    mO = gO + 4*n
+    m = le(b, mO)
+    if m < 0 or m > 200:
+        return None
+    cO = mO + 4
+    fO = cO + 8*m
+    logoO = fO + 111
+    logoEnd = utf_end(b, logoO)
+    c2 = utf_end(b, utf_end(b, logoEnd))
+    w2 = utf_end(b, utf_end(b, c2 + 20))
+    sO = w2 + 8
+    end = sO + 28 + 1 + 4
+    if end > len(b):
+        return None
+    return (name, sO, end)
+
+# idx -> mid bueno (el set completo y registrado al que debe apuntar)
+FIX = {14: 18, 56: 2}
+
+path = 'dec_totalfix/assets/cars.bin'
+d = bytearray(open(path, 'rb').read())
+count = le(d, 8)
+print('autos:', count, 'bytes:', len(d))
+off = {}
+p = 12
+for i in range(count):
+    r = rec_sound(d, p)
+    if r is None:
+        print('ERROR en offset', p)
+        sys.exit(1)
+    off[i] = r
+    p = r[2]
+if p != len(d):
+    print('AVISO fin', p, '!= len', len(d))
+
+cambios = []
+for idx, mid_bueno in FIX.items():
+    if idx not in off:
+        print('idx fuera de rango:', idx)
+        continue
+    name, sO, end = off[idx]
+    vals = [le(d, sO + 4*k) for k in range(7)]
+    # vals = [pitch, low, mid, high, turbo, bov, start]
+    print(f"{idx:3d} {name:35s} sonido={vals} "
+          f"(low={vals[1]} mid={vals[2]} high={vals[3]})")
+    if vals[2] != mid_bueno:
+        cambios.append((idx, name, sO, vals, mid_bueno))
+
+if not cambios:
+    print('Ya estan bien: One-77 mid=18, Tuatara mid=2. '
+          'No se escribio nada.')
+    sys.exit(0)
+
+shutil.copy(path, path + '.antes_sonido')
+print('respaldo:', path + '.antes_sonido')
+for idx, name, sO, vals, mid_bueno in cambios:
+    put(d, sO + 8, mid_bueno)  # vals[2] = mid
+    nuevo = vals[:]
+    nuevo[2] = mid_bueno
+    print(f"{idx:3d} {name:35s} mid {vals[2]} -> {mid_bueno}  "
+          f"ahora={nuevo}")
+
+open(path, 'wb').write(d)
+print('escrito:', path, len(d), 'bytes')
+print('Ahora: bash trabajo/construir-totalfix.txt '
+      '&& adb install -r Drag_racing_totalfix.apk')

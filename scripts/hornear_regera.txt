@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR REGERA — el creado pasa a base (4 dic).
+Bakea Regera de cars_extra.bin a dec_totalfix/assets/cars.bin
+(128 -> 129) y copia sus 4 imagenes a dec_totalfix/assets/graphics/cars/.
+En cars_extra.bin hay 1 creado; se hornea y no queda ninguno.
+Despues vacia cars_extra.bin en el telefono y borra sus 4 imagenes
+de /sdcard/addcars/assets/ para que no se duplique por el mismo
+nombre interno. dealer_gears.txt SE CONSERVA (ahi viven las marchas
+y las mejoras por nombre).
+OJO LIMITE 128: el Regera queda en el indice 128. El tipo maximo
+seguro en byte con signo es 127; el tipo 129 ya dio el crash de
+Index -127. Este horneado ES LA PRUEBA REAL de si 128 aguanta:
+la hipotesis de Melissa es que si, porque los creados/horneados ya
+no viven en el garage ni en el tuner original. Si el juego se
+cierra o algo falla con el Regera, restaurar el respaldo
+cars.bin.antes_hornear_regera y volver a instalar.
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (idx 0-111)
+y cierra el juego, para no dejar la seleccion apuntando a un creado
+que ya no estara en cars_extra.bin.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_regera.txt
+Luego: copiar el DealerGears.java actualizado (BASE_COUNT 129 y
+"Regera" en BAKED_GENERATED) a trabajo/ y correr
+  python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_regera")
+EXTRA_TMP = "/tmp/cars_extra_hornear_regera.bin"
+
+NOMBRES = ["Regera"]
+IMGS = []
+for n in NOMBRES:
+    IMGS += [f"{n}.png", f"{n}_Detail.png", f"{n}_Disk.png", f"{n}_Disk_b.png"]
+
+def adb(*args):
+    r = subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    return r
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+print("== Hornear Regera (1) ==")
+bak = CARSBIN + ".antes_hornear_regera"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra = struct.unpack_from('<i', d_extra, 0)[0]
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados")
+o = 4
+registros = []
+for i in range(n_extra):
+    inicio = o
+    name, _ = utf(d_extra, o)
+    fin = rec_end(d_extra, o)
+    registros.append((name, inicio, fin))
+    o = fin
+if o != len(d_extra):
+    print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d_extra)}"); sys.exit(1)
+nombres_todos = [r[0] for r in registros]
+print("Creados en el telefono:", nombres_todos)
+faltan = [n for n in NOMBRES if n not in nombres_todos]
+if faltan:
+    print("ERROR: no estan en cars_extra.bin:", faltan); sys.exit(1)
+if len(nombres_todos) != len(NOMBRES):
+    print("ERROR: hay creados de mas en el telefono, no es solo el Regera"); sys.exit(1)
+
+os.makedirs(RESPALDO, exist_ok=True)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+print("Respaldo telefono en:", RESPALDO)
+
+for img in IMGS:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+d_base = open(CARSBIN, "rb").read()
+count_base = struct.unpack_from('<i', d_base, 8)[0]
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+if count_base != 128:
+    print(f"ERROR: se esperaban 128 autos en base, hay {count_base}"); sys.exit(1)
+blob = b"".join(d_extra[r[1]:r[2]] for r in registros)
+nuevo = d_base + blob
+nuevo = nuevo[:8] + struct.pack('<i', count_base + len(registros)) + nuevo[12:]
+open(CARSBIN, "wb").write(nuevo)
+for k, r in enumerate(registros):
+    print(f"  indice nuevo {count_base + k} = {r[0]}")
+print(f"HORNEADO: cars.bin ahora tiene {count_base + len(registros)} autos ({len(nuevo)} B)")
+
+open("/tmp/cars_extra_vacio_regera.bin", "wb").write(struct.pack('<i', 0))
+r = adb("push", "/tmp/cars_extra_vacio_regera.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo vaciar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print("Telefono: cars_extra.bin vacio (0 creados) y las 4 imagenes borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO. El Regera quedo en el indice 128: LA PRUEBA DEL LIMITE.")
+print("Ahora: copia el DealerGears.java actualizado (BASE_COUNT 129, Regera en BAKED_GENERATED),")
+print("corre instalar_dealergears.txt, luego bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

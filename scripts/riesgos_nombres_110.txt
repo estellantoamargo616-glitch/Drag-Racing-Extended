@@ -1,0 +1,186 @@
+RIESGOS ESTRUCTURALES - RENOMBRAR 110 ORIGINALES (7 dic 2026)
+============================================================
+Cambios: 75 autos (74 de visible, 6 de logo, 5 de ambos). 35 sin cambio.
+El interno (carName) NO cambia nunca. Solo cambian el desc (visible)
+y, en 6 autos, el logo (campo manufacturerLogo, fO+111).
+
+1) EL LOGO MANDA CASILLA E IMAGEN A LA VEZ
+------------------------------------------------------------
+El campo `logo` del registro manda DOS cosas:
+  (a) la CASILLA/marca: BrandListView agrupa por textos `logo`
+      distintos (mBrands, ordenados con Collections.sort). Cada
+      texto distinto es una casilla en la lista de marcas.
+  (b) la IMAGEN: la ruta es "graphics/logos/<logo>.png".
+Cambiar el logo MUEVE el auto a otra casilla. No hay forma de
+cambiar solo la imagen sin mover la casilla (eso es lo que hace
+el sub-logo, que es otra cosa y NO se toca aqui).
+
+2) LAS 3 CASILLAS NUEVAS Y LAS 3 QUE DESAPARECEN
+------------------------------------------------------------
+- "AR" -> "Alfa Romeo": idx 8 (Alfa_Romeo_GT) e idx 13 (Alfa_Romeo_8C).
+  Son los UNICOS 2 autos con logo AR. Tras el cambio, NADIE queda
+  en "AR": la casilla "AR" DESAPARECE de la lista de marcas y
+  aparece "Alfa Romeo" con 2 autos.
+- "AM" -> "Aston Martin": idx 14 (Aston_Martin_One_77). Es el UNICO
+  auto con logo AM. Tras el cambio, NADIE queda en "AM": la casilla
+  "AM" DESAPARECE y aparece "Aston Martin" con 1 auto.
+- "MB" -> "Mercedes Benz": idx 1 (MB_CLS_63), idx 16
+  (Brabus_700_Biturbo) e idx 24 (Mercedes_Benz_SLR_McLaren_Hamann).
+  Son los UNICOS 3 autos con logo MB (verificado en la lista actual:
+  no hay ningun otro MB). Tras el cambio, NADIE queda en "MB": la
+  casilla "MB" DESAPARECE y aparece "Mercedes Benz" con 3 autos.
+
+Sobre si la casilla vacia se oculta: la regla del 21 nov 08:01
+(propuesta de Melissa: si se borran los assets y la casilla queda
+sin autos, que se oculte de la lista de marcas) se refiere a
+ocultar una casilla cuando ya no tiene autos. Aqui pasa lo mismo
+por otro motivo (el logo cambio, no se borraron assets): como
+BrandListView arma mBrands con los textos `logo` DISTINTOS de los
+autos que EXISTEN, un texto que ya no usa ningun auto simplemente
+NO aparece en la lista. No queda una casilla vacia: la casilla no
+existe si no hay autos con ese logo. Esto es por construccion
+(mBrands se arma desde los autos, no es una lista fija), asi que
+"AR", "AM" y "MB" desaparecen solos y "Alfa Romeo", "Aston Martin"
+y "Mercedes Benz" aparecen solos. NO hay que borrar nada a mano.
+
+3) LAS 3 IMAGENES NUEVAS (hay que crearlas/copiarlas)
+------------------------------------------------------------
+La imagen se carga como "graphics/logos/<logo>.png". Al cambiar el
+logo, la ruta cambia y la imagen DEBE existir con el nombre nuevo,
+o el logo sale en blanco (o la textura falla).
+  - "Alfa Romeo.png": copiar de AR.png (el logo de Alfa Romeo que
+    ya existe en dec_totalfix/assets/graphics/logos/AR.png).
+  - "Aston Martin.png": copiar de AM.png (AM.png ya existe).
+  - "Mercedes Benz.png": copiar de MB.png (MB.png ya existe).
+El script renombrar_originales.txt hace estas copias (con
+respaldo implicito: el destino es NUEVO, no se sobrescribe nada
+existente; si el destino ya existe, no lo toca; si la fuente no
+existe, ABORTA). Las imagenes son las mismas que ya se usaban
+(AR.png ES el logo de Alfa Romeo, AM.png el de Aston Martin,
+MB.png el de Mercedes-Benz), solo cambia el NOMBRE del archivo
+para que coincida con el texto del logo. El contenido visual NO
+cambia.
+NOTA: los nombres llevan ESPACIO ("Alfa Romeo.png",
+"Aston Martin.png", "Mercedes Benz.png"). Los assets de Android
+aceptan espacios en el nombre de archivo. El script los maneja
+con rutas completas (sin shell), asi que no hay problema de
+comillas. Si alguna herramienta (apktool/aapt) tuviera problema
+con el espacio, se veria en el build (el build fallaria) y habria
+que renombrar sin espacio; eso NO se ha probado todavia.
+CORRECCION DE TYPO: Melissa escribio "Mercedez Benz" (con z) en
+su lista del 7 dic 07:06. Se usa la ortografia CORRECTA
+"Mercedes Benz" (con s) en el mapa, en el script y en el nombre
+de la imagen ("Mercedes Benz.png"). Confirmado por Melissa el
+7 dic 07:08.
+
+4) EL DESC (NOMBRE VISIBLE) NO ES CLAVE (verificado en el codigo
+   disponible; con una salvedad)
+------------------------------------------------------------
+Revisado en los .java de ~/workspace/:
+- DealerGears (tuner/guardado): usa getCarName() (el INTERNO) como
+  clave en dealer_gears.txt y para isGeneratedCar (lineas 377, 497,
+  630). NO usa el desc. Renombrar el desc NO afecta las marchas,
+  el nitro ni las mejoras guardadas.
+- SubLogo: usa getCarName() (el INTERNO) por reflexion (SubLogo.java
+  linea 271). NO usa el desc. Renombrar el desc NO afecta el
+  sub-logo.
+- GarageSeed: usa el idx/type (0..109). NO usa el desc ni el
+  interno. Renombrar el desc NO afecta la siembra.
+- Garage (PlayerCarSetting): usa el idx/type. NO usa el desc.
+- Logros (RaceView wonRace): usa el texto del LOGO como clave, no
+  el desc. Renombrar el desc NO afecta los logros. (Cambiar el
+  LOGO si cambia la clave de logro: los 6 autos que cambian de logo
+  tendran su clave de logro con el texto nuevo. Si un logro ya
+  estaba ganado con el logo viejo, el juego lo veria como un logo
+  distinto. Esto es un efecto menor: los logros de esos 6 autos
+  podrian "perderse" en el sentido de que el juego no los reconoce
+  como ya ganados. No se puede evitar si se cambia el logo; es
+  inherente al cambio de casilla.)
+- getDescription: solo se usa en CarCreator.java (linea 197, flujo
+  de BORRAR un auto CREADO) para comparar el desc normalizado
+  contra el nombre a borrar. Eso es para CREADOS, no para
+  originales. Renombrar el desc de un ORIGINAL solo seria un
+  problema si un CREADO tuviera un desc que normalizado coincidiera
+  con el desc nuevo de un original (p. ej. un creado llamado
+  "M3 E92" y el original BMW_M3 renombrado a "M3 E92"): el borrado
+  podria confundirlos. Es un caso extremo y no se ha dado; se anota
+  por completitud, no es un bloqueador.
+- SIN CONFIRMAR (sin el smali vivo en la VM): si alguna otra vista
+  del juego (p. ej. el DailyDeals, el RaceLobby o el
+  CarListPanel) usa el desc como clave para algo (un filtro, un
+  orden, un guardado). Lo que se reviso (DealerGears, SubLogo,
+  GarageSeed, CarCreator) no lo usa como clave. El desc se usa
+  para MOSTRAR el nombre en el concesionario, el garage y la
+  carrera. Cambiarlo solo cambia lo que se ve, no la identidad del
+  auto (esa es el idx + el interno).
+
+5) DUPLICADO 370Z (RESUELTO POR MELISSA)
+------------------------------------------------------------
+En la lista propuesta original, idx 59 (Nissan_370Z) e idx 60
+(Nissan_370Z_Nismo) quedaban AMBOS como visible "370Z". Dos autos
+con el mismo nombre visible es un problema (confusion en el
+concesionario y en el garage; y el borrado de creados compara el
+desc normalizado, asi que un duplicado podria confundir).
+ACLARACION DE MELISSA (7 dic 07:08): hay un 370Z normal y un
+370Z Nismo Z-Tune. Asi que queda:
+  idx 59 (Nissan_370Z) -> "370Z"
+  idx 60 (Nissan_370Z_Nismo) -> "370Z Nismo Z-Tune"
+Con eso ya NO hay duplicados en los visibles propuestos
+(verificado por el diff: duplicados = {}). El script usa
+"370Z Nismo Z-Tune" para el idx 60.
+
+6) INTERACCION CON SUBLOGO (los 17 del mapa)
+------------------------------------------------------------
+El sub-logo usa el INTERNO (getCarName), asi que renombrar el
+desc NO lo afecta. Los 17 autos del mapa de sub-logos siguen
+funcionando. Pero 3 de ellos CAMBIAN DE CASILLA porque su logo de
+marca cambia de MB a "Mercedes Benz":
+  - idx 1 (MB_CLS_63): sub-logo AMG. La imagen que se MUESTRA
+    sigue siendo AMG.png (el sub-logo manda sobre el logo de
+    marca). Solo cambia la CASILLA: de "MB" a "Mercedes Benz".
+  - idx 16 (Brabus_700_Biturbo): sub-logo Brabus. Se sigue viendo
+    Brabus.png. Casilla: de "MB" a "Mercedes Benz".
+  - idx 24 (Mercedes_Benz_SLR_McLaren_Hamann): sub-logo Hamann. Se
+    sigue viendo Hamann.png. Casilla: de "MB" a "Mercedes Benz".
+Los otros 14 del mapa no cambian de logo de marca, asi que ni su
+casilla ni su imagen cambian.
+Los 2 Alfa (idx 8, 13) y el Aston (idx 14) NO tienen sub-logo, asi
+que tras el cambio muestran la imagen nueva ("Alfa Romeo.png" /
+"Aston Martin.png", copiadas de AR.png / AM.png). Como AR.png ES
+el logo de Alfa Romeo y AM.png el de Aston Martin, la imagen se ve
+IGUAL que antes; solo cambia el nombre de la casilla.
+
+7) TAMANO DEL cars.bin Y RE-SERIALIZACION
+------------------------------------------------------------
+El largo de un texto en cars.bin es conteo de BYTES (UTF-16-LE),
+no de caracteres. Casi todos los visibles nuevos son MAS CORTOS
+que los actuales (se quita el prefijo de marca), asi que los
+registros se achican y el cars.bin total se hace mas chico. Por
+eso el script NO parchea in situ (la longitud cambia): RECONSTRUYE
+el cars.bin completo re-serializando cada registro con el desc/logo
+nuevo y el conteo intacto (110). El respaldo es
+dec_totalfix/assets/cars.bin.antes_renombrar. Tras correrlo, se
+verifica con listar_carsbin_visible.txt que los 110 se leen bien
+y el conteo sigue en 110.
+
+8) QUE NO SE TOCA
+------------------------------------------------------------
+- El interno (carName) NO cambia. Ni el precio, ni la curva, ni
+  las marchas, ni el nitro, ni el fx, ni nada mas del registro.
+- No se toca compra/desbloqueo, GarageSeed ni SubLogo (salvo la
+  interaccion de casilla descrita en 6).
+- No se toca cars_extra.bin (los creados no cambian).
+
+9) PENDIENTE DE VERIFICAR EN JUEGO (tras correr el script)
+------------------------------------------------------------
+- Que las casillas "AR", "AM" y "MB" desaparezcan y aparezcan
+  "Alfa Romeo", "Aston Martin" y "Mercedes Benz" con 2, 1 y 3
+  autos.
+- Que los 3 logos nuevos se vean bien (que las copias de AR.png /
+  AM.png / MB.png carguen con el nombre con espacio).
+- Que los 75 visibles nuevos se vean bien (que ningun desc quede
+  en blanco o cortado).
+- Que el garage siga con los 110 (GarageSeed usa idx, no debe
+  cambiar, pero hay que confirmarlo en juego).
+- Que los sub-logos de los 17 sigan funcionando (en especial los
+  3 Mercedes, que cambian de casilla).

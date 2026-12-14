@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIJAR MARCHAS JETTA (7 dic 2026). Corrige en sitio las marchas del
+Jetta_VR6_24v_Mk4 en /sdcard/addcars/cars_extra.bin.
+
+Contexto: el Jetta salio con marchas malas [3.815, 0.787, 0.1624,
+0.0335, 0.0069] porque el CarBuilder del APK lo calculo sin dividir
+el exponente entre (marchas-1). Las correctas, geometricas entre la
+1a y la ultima del RX8 (plantilla, 3.815 y 0.787, 5 marchas), son
+[3.815, 2.571, 1.733, 1.168, 0.787]. Este script reescribe SOLO esos
+5 floats en el registro del Jetta, sin cambiar el largo del archivo
+ni tocar nada mas. Hace respaldo antes.
+
+IMPORTANTE: cierra el juego por completo antes de correrlo, y
+vuelve a abrirlo despues para que relea el bin.
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/fijar_marchas_jetta.txt
+"""
+import math
+import os
+import struct
+import subprocess
+import sys
+
+EXTRA_PHONE = "/sdcard/addcars/cars_extra.bin"
+EXTRA_LOCAL = "/tmp/cars_extra_fijar.bin"
+BACKUP = "/tmp/cars_extra_fijar.bak"
+CARS_BIN = "dec_totalfix/assets/cars.bin"
+NOMBRE = "Jetta_VR6_24v_Mk4"
+PLANTILLA = "Mazda_RX8"
+
+
+def le_int(d, o):
+    return struct.unpack_from("<i", d, o)[0]
+
+
+def le_float(d, o):
+    return struct.unpack_from("<f", d, o)[0]
+
+
+def read_utf(d, o):
+    n = ((d[o] & 0xFF) << 8) | (d[o + 1] & 0xFF)
+    o += 2
+    s = d[o:o + n].decode("utf-16-le", errors="replace")
+    return s, o + n
+
+
+def skip_rest(d, o, n_gear):
+    o = o + 4 * n_gear
+    m = le_int(d, o)
+    o += 4 + 8 * m
+    o += 48
+    o += 63
+    _lg, o = read_utf(d, o)
+    _e1, o = read_utf(d, o)
+    _e2, o = read_utf(d, o)
+    o += 20
+    _w1, o = read_utf(d, o)
+    _w2, o = read_utf(d, o)
+    o += 8
+    o += 28
+    o += 1
+    o += 4
+    return o
+
+
+def gears_of(d, count, start, nombre):
+    o = start
+    for _ in range(count):
+        nm, o = read_utf(d, o)
+        _desc, o = read_utf(d, o)
+        o += 40
+        n_gear = le_int(d, o)
+        gear_off = o + 4
+        gears = [le_float(d, gear_off + g * 4) for g in range(n_gear)]
+        if nm == nombre:
+            return n_gear, gear_off, gears
+        o = skip_rest(d, gear_off, n_gear)
+    return None, None, None
+
+
+def main():
+    # 1. Leer plantilla del cars.bin local
+    d = open(CARS_BIN, "rb").read()
+    count = le_int(d, 8)
+    n_t, _go_t, gears_t = gears_of(d, count, 12, PLANTILLA)
+    if gears_t is None:
+        print("ERROR: no se encontro la plantilla", PLANTILLA, "en cars.bin")
+        sys.exit(1)
+    g1, gN = gears_t[0], gears_t[-1]
+    print("Plantilla %s: %d marchas, 1a=%.4f ultima=%.4f" % (
+        PLANTILLA, n_t, g1, gN))
+    # 2. Bajar cars_extra.bin
+    r = subprocess.run(
+        ["adb", "pull", EXTRA_PHONE, EXTRA_LOCAL],
+        capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(EXTRA_LOCAL):
+        print("ERROR: no se pudo bajar", EXTRA_PHONE)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    d2 = bytearray(open(EXTRA_LOCAL, "rb").read())
+    open(BACKUP, "wb").write(d2)
+    print("Respaldo en", BACKUP, "(%d bytes)" % len(d2))
+    count2 = le_int(d2, 0)
+    n_j, go_j, gears_j = gears_of(d2, count2, 4, NOMBRE)
+    if gears_j is None:
+        print("ERROR: no se encontro", NOMBRE, "en cars_extra.bin")
+        sys.exit(1)
+    print("%s: %d marchas actuales: %s" % (
+        NOMBRE, n_j, ", ".join("%.4f" % g for g in gears_j)))
+    # 3. Calcular marchas correctas (geometricas, mismo n)
+    ratio = gN / g1
+    nuevas = [g1 * (ratio ** (i / (n_j - 1))) for i in range(n_j)]
+    print("Marchas correctas: %s" % ", ".join("%.4f" % g for g in nuevas))
+    # 4. Reescribir en sitio (mismo largo)
+    for i, g in enumerate(nuevas):
+        struct.pack_into("<f", d2, go_j + 4 * i, g)
+    # 5. Verificar re-leyendo
+    _, _, gears_v = gears_of(d2, count2, 4, NOMBRE)
+    if [round(g, 4) for g in gears_v] != [round(g, 4) for g in nuevas]:
+        print("ERROR: la verificacion no coincidio:", gears_v)
+        sys.exit(1)
+    # 6. Subir
+    open(EXTRA_LOCAL, "wb").write(d2)
+    r = subprocess.run(
+        ["adb", "push", EXTRA_LOCAL, EXTRA_PHONE],
+        capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR: no se pudo subir", EXTRA_PHONE)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    print("LISTO. %s ahora tiene marchas %s" % (
+        NOMBRE, ", ".join("%.4f" % g for g in nuevas)))
+    print("Cierra el juego por completo y vuelve a abrirlo, luego abre")
+    print("el tuner del Jetta: los sliders deben salir con estos valores.")
+
+
+if __name__ == "__main__":
+    main()

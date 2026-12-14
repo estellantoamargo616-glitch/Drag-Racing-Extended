@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR COMPARADOR REVERTIDO — instala el SizeCompare viejo + deslizadores (3 dic):
+ventana GRANDE, mini editor de imagenes dentro del comparador.
+ARRIBA va NUESTRO auto (editable: deslizadores X/Y lo mueven dentro
+del lienzo) y ABAJO va el ORIGINAL de referencia (fijo). Cada auto en
+su recuadro GRIS con LINEA BLANCA, como el editor web de nitro.
+El lienzo manda el tamaño, no el bbox: al mover el auto, los apendices
+(spoiler/antena) pueden salir del lienzo sin aplanar ni achicar el auto.
+Los autos empiezan desde ATRAS, asi que pegarlo mas atras hace que el
+nitro no salga separado cuando el auto es mas chico que el lienzo.
+El offset se suma a ruedas y nitro al regenerar y al crear.
+Requiere en trabajo/: SizeCompare_revert.txt
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_sizecompare_revert.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+SRC = "trabajo/SizeCompare_revert.txt"
+if not os.path.exists(SRC):
+    print("ERROR: no está", SRC, "(baja SizeCompare_revert.txt a trabajo/)"); sys.exit(1)
+shutil.copy2(SRC, "trabajo/SizeCompare.java")
+print("== Compilar SizeCompare.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+os.makedirs("java/stub/com/mod", exist_ok=True)
+os.makedirs("java/stub/cm/common/gdx/app", exist_ok=True)
+os.makedirs("java/stub/com/creativemobile/DragRacing/api", exist_ok=True)
+shutil.copy2("trabajo/SizeCompare.java", "java/src/com/mod/SizeCompare.java")
+
+def stub(path, code):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(code)
+
+# Stubs SOLO para compilar (no se instalan). DW=43 = el real.
+stub(os.path.join("java/stub/com/mod", "ImageProc.java"),
+     "package com.mod;\n"
+     "public class ImageProc {\n"
+     "    public static int W = 272, H = 136;\n"
+     "    public static final int DW = 43;\n"
+     "    public static void setCanvas(boolean b) {}\n"
+     "}\n")
+stub(os.path.join("java/stub/com/mod", "CarImages.java"),
+     "package com.mod;\n"
+     "public class CarImages {\n"
+     "    public static String create(String a, String b, String c, double d, double e, double f, double g) { return null; }\n"
+     "}\n")
+stub(os.path.join("java/stub/com/mod", "CarCreator.java"),
+     "package com.mod;\n"
+     "public class CarCreator {\n"
+     "    public static String create(byte[] a, String b, String c, String d, String e, String f, int g, int h, float i, int j, float k, String l, String m, double n, double o, double p, double q, boolean r, boolean s, boolean t, int u, int v) { return null; }\n"
+     "}\n")
+stub(os.path.join("java/stub/com/mod", "CarForm.java"),
+     "package com.mod;\n"
+     "import android.app.Activity;\n"
+     "import android.widget.ArrayAdapter;\n"
+     "import android.widget.LinearLayout;\n"
+     "import android.widget.TextView;\n"
+     "import java.util.List;\n"
+     "public class CarForm {\n"
+     "    public static void applySize() {}\n"
+     "    public static void toast(Activity a, String s) {}\n"
+     "    public static TextView label(Activity a, String s) { return null; }\n"
+     "    public static LinearLayout.LayoutParams lp(int w, int h) { return null; }\n"
+     "    public static void buildSizeSelector(LinearLayout l, Activity a) {}\n"
+     "    public static ArrayAdapter<String> whiteSpinnerAdapter(Activity a, List<String> l) { return null; }\n"
+     "}\n")
+stub(os.path.join("java/stub/cm/common/gdx/app", "App.java"),
+     "package cm.common.gdx.app;\n"
+     "public class App {\n"
+     "    public static Object get(Class<?> c) { return null; }\n"
+     "}\n")
+stub(os.path.join("java/stub/com/creativemobile/DragRacing/api", "CarModelData.java"),
+     "package com.creativemobile.DragRacing.api;\n"
+     "public class CarModelData {\n"
+     "    public static void reload() {}\n"
+     "}\n")
+
+home = os.path.expanduser("~")
+stubs = sorted(glob.glob("java/stub/**/*.java", recursive=True))
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/SizeCompare.java"] + stubs, "javac")
+clases = sorted(glob.glob("java/out/com/mod/SizeCompare*.class"))
+print("  clases:", len(clases), clases)
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+print("== Instalar SizeCompare*.smali (solo esos) ==")
+for src in sorted(glob.glob("java/smali/com/mod/SizeCompare*.smali")):
+    name = os.path.basename(src)
+    dst = os.path.join(BASE, name)
+    if os.path.exists(dst):
+        bak = dst + ".antes_revert"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+            print("  respaldo:", bak)
+    shutil.copy2(src, dst)
+    print("  OK [%s]" % name)
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX PRECIO 0 CON PLANTILLA MANUAL — hace que pickTemplate y
+pickCamionTemplate lean el precio de la plantilla manual antes de
+devolverla, igual que hace el camino automatico.
+
+CAUSA (verificado en codigo):
+  patch_templatepicker.txt inserta al inicio de pickTemplate y de
+  pickCamionTemplate un chequeo que, si TemplatePicker.manualTemplate
+  esta puesto, devuelve el nombre DIRECTO sin correr el bucle:
+      sget-object v0, TemplatePicker->manualTemplate
+      if-eqz v0, :tpl_manual_cont
+      return-object v0
+  El bucle es el que lee el precio del registro de la plantilla
+  (le(base, descEnd) = ints[0]) y lo escribe en el int[] que le
+  pasan (aput v11, v3, 0). Al devolver antes, el int[] queda en 0,
+  CarForm$5 lee precio 0, lo guarda en SizeCompare.cmpI1, doCreate
+  lo pasa a CarCreator.create -> CarBuilder.build hace
+  put(mid, 0, 0) -> precio 0 -> nivel 1.
+  Con auto-plantilla (manualTemplate null) el bucle SI corre y el
+  precio sale bien. Por eso la ronda 1 (Elise, auto) salio bien y
+  la ronda 3 (Golf, manual persistido) salio con precio 0.
+
+FIX: antes del return-object, leer el precio de la plantilla
+  manual con CarBuilder.find + le(base, descEnd) y escribirlo en
+  el int[] (p3), con todos los null-checks. Si la plantilla no
+  existe en cars.bin, se devuelve igual que antes (precio 0, mismo
+  comportamiento que tenia).
+  No toca el tamano/lienzo, ni curvas, ni peso, ni guardado, ni
+  ningun valor de auto. Solo el precio heredado de la manual.
+Respaldo: CarForm.smali.antes_precio_manual (no se sobrescribe).
+Idempotente: si ya esta aplicado, se salta.
+Aborto limpio: si no encuentra el chequeo manual en un metodo,
+  no escribe nada y sale con error.
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_precio_manual.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil
+
+F = "dec_totalfix/smali_classes5/com/mod/CarForm.smali"
+MARK = "tpl_precio_fin"
+
+# Codigo que lee el precio de la plantilla manual (v0) y lo escribe
+# en el int[] (p3). Usa v1/v2/v3 (libres al inicio del metodo).
+# OJO: con .locals alto, p0/p3 quedan en registros altos y el
+# invoke {p0, v0} no los acepta (max v15 en la lista); por eso se
+# bajan primero a v3 con move-object/from16.
+# Etiqueta unica por metodo (se pasa como {tag}).
+PRICE_BLOCK = """    # --- precio de la plantilla manual (fix precio 0) ---
+    move-object/from16 v3, p0
+    invoke-static {{v3, v0}}, Lcom/mod/CarBuilder;->find([BLjava/lang/String;)Lcom/mod/CarBuilder$Rec;
+    move-result-object v1
+    if-eqz v1, :{tag}
+    iget v1, v1, Lcom/mod/CarBuilder$Rec;->descEnd:I
+    invoke-static {{v3, v1}}, Lcom/mod/CarBuilder;->le([BI)I
+    move-result v1
+    move-object/from16 v3, p3
+    if-eqz v3, :{tag}
+    array-length v2, v3
+    if-lez v2, :{tag}
+    const/4 v2, 0x0
+    aput v1, v3, v2
+    :{tag}
+    return-object v0
+"""
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def method_body(src, signature):
+    """Devuelve (inicio, fin) del cuerpo del metodo (sin .method/.end)."""
+    idx = src.find(signature)
+    if idx < 0:
+        return None
+    end = src.find(".end method", idx)
+    if end < 0:
+        return None
+    return (idx, end)
+
+def count_params(signature):
+    """Cuenta los parametros de una firma smali, p.ej.
+    ([BIF[IZ) -> 5, ([BIF[I) -> 4."""
+    try:
+        inner = signature.split("(", 1)[1].split(")", 1)[0]
+    except IndexError:
+        return 0
+    n = 0; i = 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "L":
+            i = inner.index(";", i) + 1
+            n += 1
+        elif c == "[":
+            # arreglo: salta los [ y cuenta el tipo base como 1 param
+            while i < len(inner) and inner[i] == "[":
+                i += 1
+            if i < len(inner) and inner[i] == "L":
+                i = inner.index(";", i) + 1
+            else:
+                i += 1
+            n += 1
+        else:
+            # primitivo de 1 letra (B C D F I J S Z V)
+            i += 1
+            n += 1
+            if c == "J" or c == "D":
+                n += 1  # long/double ocupan 2 registros, pero en
+                        # smali los params pN ya los cuentan asi;
+                        # para el total de v, basta con +1 por slot
+                n -= 1
+    return n
+
+def bump_registers(body, tag, signature):
+    """Sube el conteo de registros del metodo a por lo menos 22
+    (para v18/v21 que ya usa el cuerpo original). Maneja tanto
+    .registers como .locals (con .locals hay que sumar los params)."""
+    import re
+    m = re.search(r"(\.registers\s+)(\d+)", body)
+    if m:
+        cur = int(m.group(2))
+        if cur >= 32:
+            return body
+        body2 = body[:m.start(2)] + "32" + body[m.end(2):]
+        print(f"  .registers {cur} -> 32 en {tag}")
+        return body2
+    m = re.search(r"(\.locals\s+)(\d+)", body)
+    if m:
+        cur = int(m.group(2))
+        # .locals N cubre solo v0..v(N-1); el cuerpo original usa
+        # v18/v21/v23 con move-*/from16, asi que hay que subir a 32
+        # para cubrirlos todos sin importar los params.
+        if cur >= 32:
+            return body
+        body2 = body[:m.start(2)] + "32" + body[m.end(2):]
+        print(f"  .locals {cur} -> 32 en {tag}")
+        return body2
+    print("  (sin .registers ni .locals en", tag, ")")
+    return body
+
+def patch_method(src, signature, tag, label):
+    mb = method_body(src, signature)
+    if mb is None:
+        print("ERROR: no se encontro el metodo", signature); sys.exit(1)
+    start, end = mb
+    body = src[start:end]
+    # Bloque viejo (v1-v4): usaba {p0, v0} directo, que falla con
+    # .locals alto. Si esta, reemplazarlo por el bloque nuevo.
+    old_invoke = "    invoke-static {p0, v0}, Lcom/mod/CarBuilder;->find"
+    if MARK in body and "CarBuilder;->find" in body and old_invoke in body:
+        # Extraer el bloque viejo completo (del comentario al return)
+        import re
+        pat = re.compile(
+            r"    # --- precio de la plantilla manual \(fix precio 0\) ---\n"
+            r".*?"
+            r"    return-object v0\n",
+            re.DOTALL)
+        m = pat.search(body)
+        if not m:
+            print("ERROR: no se pudo delimitar el bloque viejo en", tag)
+            sys.exit(1)
+        new_block = PRICE_BLOCK.format(tag=label)
+        body2 = body[:m.start()] + new_block + body[m.end():]
+        body2 = bump_registers(body2, tag, signature)
+        src = src[:start] + body2 + src[end:]
+        print("  bloque viejo reemplazado en", tag)
+        return src
+    # Ya aplicado (bloque nuevo)? Igual subir .registers por si el
+    # parche viejo quedo con el conteo bajo (v18/v21 invalidos).
+    if MARK in body and "CarBuilder;->find" in body:
+        body2 = bump_registers(body, tag, signature)
+        if body2 != body:
+            src = src[:start] + body2 + src[end:]
+            print("  .registers corregido en", tag, "(parche ya estaba)")
+        else:
+            print("  ya estaba aplicado en", tag, "(se salta)")
+        return src
+    # Ancla: el chequeo manual (3 lineas funcionales).
+    sget = "    sget-object v0, Lcom/mod/TemplatePicker;->manualTemplate:Ljava/lang/String;\n"
+    ifz = "    if-eqz v0, :tpl_manual_cont\n"
+    ret = "    return-object v0\n"
+    anchor = sget + ifz + ret
+    if anchor not in body:
+        print("ERROR: no se encontro el chequeo manual en", tag)
+        print("  (puede que el parche de plantilla manual no este aplicado")
+        print("   o que el smali vivo difiera de la referencia)")
+        sys.exit(1)
+    new_block = sget + ifz + PRICE_BLOCK.format(tag=label)
+    body2 = body.replace(anchor, new_block, 1)
+    if body2 == body:
+        print("ERROR: no se pudo reemplazar en", tag); sys.exit(1)
+    # Verificar que el bloque nuevo quedo bien formado.
+    if body2.count("return-object v0") != body.count("return-object v0"):
+        print("ERROR: conteo de return-object cambio en", tag); sys.exit(1)
+    if MARK not in body2:
+        print("ERROR: marca no quedo en", tag); sys.exit(1)
+    # Subir .registers para cubrir v18/v21 del cuerpo original.
+    body2 = bump_registers(body2, tag, signature)
+    src = src[:start] + body2 + src[end:]
+    print("  OK [", tag, "]")
+    return src
+
+def main():
+    if not os.path.exists(F):
+        print("ERROR: no esta", F); sys.exit(1)
+    src = read(F)
+    bak = F + ".antes_precio_manual"
+    if not os.path.exists(bak):
+        shutil.copy2(F, bak)
+        print("  respaldo:", bak)
+    src = patch_method(src,
+        ".method static pickTemplate([BIF[IZ)Ljava/lang/String;",
+        "pickTemplate", "tpl_precio_fin")
+    src = patch_method(src,
+        ".method static pickCamionTemplate([BIF[I)Ljava/lang/String;",
+        "pickCamionTemplate", "tpl_precio_fin_cam")
+    write(F, src)
+    print("FIX PRECIO MANUAL LISTO.")
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Verificar: crear el Silver Race con lienzo Golf y con lienzo Elise;")
+    print("en ambos el precio debe salir > 0 y el nivel coherente.")
+
+if __name__ == "__main__":
+    main()

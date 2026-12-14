@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR NOMBRES MEJORAS — diagnóstico (2 dic).
+Saca los nombres reales de los 6 slots de mejora y sus niveles máximos.
+1) Upgrade.getUpgradeName: qué string devuelve por slot (0-5).
+2) Tamaño de las tablas de efectos (niveles máximos por slot).
+3) Cómo se pone un nivel en el Car (setUpgradeLevels / upgrade / campo).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_nombres_mejoras.txt
+"""
+import os, re
+
+BASE = "dec_totalfix"
+UP = BASE + "/smali_classes2/com/creativemobile/engine/game/Upgrade.smali"
+CAR = BASE + "/smali_classes2/com/creativemobile/engine/game/Car.smali"
+
+def leer(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+print("=== 1) Upgrade.getUpgradeName ===")
+t = leer(UP)
+m = re.search(r"\.method public static getUpgradeName\(I\)Ljava/lang/String;(.*?)\.end method", t, re.S)
+if m:
+    print(m.group(1)[:2500])
+else:
+    print("no se halló getUpgradeName")
+
+print("\n=== 2) Tablas de efectos (nombres de campos) ===")
+for mm in re.finditer(r"\.field.*UpgrageEffects[^\n]*", t):
+    print(" ", mm.group(0).strip())
+
+print("\n=== 3) Tamaños en <clinit> (niveles por slot) ===")
+m2 = re.search(r"\.method static constructor <clinit>\(\)V(.*?)\.end method", t, re.S)
+if m2:
+    cl = m2.group(1)
+    # buscar new-array con el tamaño de cada tabla
+    for mm in re.finditer(r"const[^\n]*\n\s*new-array[^\n]*", cl):
+        print(" ", " | ".join(mm.group(0).split("\n")).strip()[:160])
+else:
+    print("no se halló <clinit>")
+
+print("\n=== 4) Car: cómo se ponen los niveles ===")
+c = leer(CAR)
+# setUpgradeLevels / upgrade(I) / getUpgradeArray
+for pat in [r"setUpgradeLevels", r"\.method public upgrade\(I\)", r"getUpgradeArray", r"setCarUpgrades"]:
+    idxs = [m.start() for m in re.finditer(pat, c)]
+    print(" ", pat, "->", len(idxs), "menciones")
+    if idxs and "upgrade(I)" in pat:
+        i = idxs[0]
+        print(c[max(0, i - 100):i + 900][:1000])

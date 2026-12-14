@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SIMPLIFICAR LA CREACION (beta 7.3 fix): ocultar las opciones manuales
+de lienzo y curva del comparador, y pasar la traccion al formulario
+general. SOLO SE OCULTA UI, no se quita logica.
+
+BASE: dec_totalfix restaurado desde respaldo/beta-7.3-fix (commit
+5 dic 04:39). NO correr sobre el dec_totalfix actual con los
+experimentos de resize (resize_ruedas / forceWheels): el instalador
+aborta si los detecta.
+
+Lo que hace:
+  (A) SizeCompare.show(): quita la llamada a
+      CarForm.buildSizeSelector(root, act). El dialogo del comparador
+      ya no construye el spinner de lienzo, el boton "Elegir
+      plantilla..." (TemplatePicker), el spinner de traccion, el boton
+      "curva: ..." (CurvePicker) ni el campo Escala. Quedan solo la
+      Referencia (buildRefSpinner) y la vista previa visual, mas los
+      botones que ya trae el dialogo. La logica automatica sigue:
+      plantilla por peso/potencia, lienzo Plantilla, curva de la
+      plantilla (los estaticos manualTemplate / curveSource /
+      driveType quedan en automatico al no crearse sus controles en
+      el dialogo; applySize() protege los nulls de sizeSpinner y
+      sizeScaleEdit).
+  (B) CarForm.show(): si el formulario NO llama a buildSizeSelector
+      (caso beta 7.3: el selector vive solo en el comparador), agrega
+      la llamada a TractionPicker.addSpinner(layout, act) antes del
+      texto de ayuda, para que la traccion se elija en el formulario
+      general (peso, marchas, etc.). Si el formulario YA llama a
+      buildSizeSelector (la traccion ya esta ahi), no se duplica.
+      Por defecto sigue siendo Automatica (heredar la de la plantilla).
+
+No se tocan: precio, curvas (logica), peso, guardado, valores de
+autos, NitroView, botones Crear/Cancelar/Volver, Actualizar, ni la
+vista previa.
+
+Respaldos: *.antes_simplificar_creacion (no se sobrescriben).
+Idempotente (marcas en el codigo). Aborto limpio si las anclas no
+cuadran: no se escribe nada.
+
+Uso (desde la raiz del proyecto, con dec_totalfix restaurado de
+respaldo/beta-7.3-fix):
+  python3 trabajo/instalar_simplificar_creacion.txt
+Despues, como siempre:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os
+import re
+import shutil
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+SC = os.path.join(BASE, "SizeCompare.smali")
+CF = os.path.join(BASE, "CarForm.smali")
+TP = os.path.join(BASE, "TractionPicker.smali")
+IP = os.path.join(BASE, "ImageProc.smali")
+
+MARK_A = "# --- simplificar creacion: comparador solo visual (sin buildSizeSelector) ---"
+MARK_B = "# --- traccion en el formulario general (simplificar creacion) ---"
+BUILDSEL = "CarForm;->buildSizeSelector(Landroid/widget/LinearLayout;Landroid/app/Activity;)V"
+ADDSPIN = "TractionPicker;->addSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V"
+HELP_TXT = "Plantilla: automatica por peso y potencia"
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p):
+    b = p + ".antes_simplificar_creacion"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def method_span(lines, sig_substr, start_from=0):
+    """Devuelve (a, b) indices de lineas del metodo cuya declaracion
+    contiene sig_substr, o (None, None). b es el indice de .end method."""
+    a = None
+    for i in range(start_from, len(lines)):
+        if lines[i].startswith(".method") and sig_substr in lines[i]:
+            a = i
+            break
+    if a is None:
+        return None, None
+    for j in range(a + 1, len(lines)):
+        if lines[j].strip() == ".end method":
+            return a, j
+    return a, None
+
+
+def enclosing_method(lines, idx):
+    """Metodo que contiene la linea idx: (a, b, declaracion)."""
+    a = None
+    for i in range(idx, -1, -1):
+        if lines[i].startswith(".method"):
+            a = i
+            break
+    if a is None:
+        return None, None, None
+    for j in range(a + 1, len(lines)):
+        if lines[j].strip() == ".end method":
+            return a, j, lines[a]
+    return a, None, lines[a]
+
+
+print("== Simplificar creacion (base beta 7.3 fix) ==")
+
+# ---------------------------------------------------------------- base
+for p in (SC, CF, TP, IP):
+    if not os.path.exists(p):
+        fail("no esta %s" % p)
+
+cf_txt = read(CF)
+ip_txt = read(IP)
+if "resize_ruedas" in cf_txt or "forceWheels" in ip_txt:
+    fail("este dec_totalfix trae los experimentos de resize "
+         "(resize_ruedas / forceWheels). Restaura dec_totalfix desde "
+         "respaldo/beta-7.3-fix y vuelve a correr.")
+tp_txt = read(TP)
+if "addSpinner(Landroid/widget/LinearLayout;Landroid/app/Activity;)V" not in tp_txt:
+    fail("TractionPicker.addSpinner no esta en TractionPicker.smali")
+
+# Aviso (no fatal): la beta 7.3 no trae el fix de Plantilla original
+# (se instalo despues del commit). Sin el, pos 0 sigue leyendo el
+# _Detail.png de la plantilla.
+if "plantilla_original" not in cf_txt:
+    print("  AVISO: esta base no trae el fix de Plantilla original "
+          "(instalar_plantilla_original.txt, posterior al commit 7.3).")
+    print("         Sin el, el lienzo Plantilla sigue leyendo el "
+          "_Detail.png de la plantilla. Si lo quieres como en la")
+    print("         original, corre tambien ese instalador.")
+
+# ---------------------------------------------------------------- (A) SizeCompare.show: sin buildSizeSelector
+print("== (A) SizeCompare.show: comparador solo visual ==")
+sc_lines = read(SC).split("\n")
+a, b = method_span(sc_lines, "show(Landroid/app/Activity;)V")
+if a is None or b is None:
+    fail("no se hallo show(Landroid/app/Activity;)V en SizeCompare.smali")
+body = sc_lines[a:b + 1]
+n_sel = sum(1 for ln in body if BUILDSEL in ln)
+if MARK_A in "\n".join(body):
+    print("  ya esta aplicado en SizeCompare.show (se salta)")
+elif n_sel == 0:
+    print("  AVISO: show() no llama a buildSizeSelector (no hay nada que")
+    print("         quitar). Si el comparador sigue mostrando opciones")
+    print("         manuales, se construyen en linea y hace falta el")
+    print("         show() vivo para ajustar.")
+elif n_sel == 1:
+    backup(SC)
+    sc_lines = read(SC).split("\n")
+    a, b = method_span(sc_lines, "show(Landroid/app/Activity;)V")
+    body = sc_lines[a:b + 1]
+    for i in range(a, b + 1):
+        if BUILDSEL in sc_lines[i]:
+            sc_lines[i] = "    " + MARK_A
+            break
+    write(SC, "\n".join(sc_lines))
+    sc2 = read(SC).split("\n")
+    a2, b2 = method_span(sc2, "show(Landroid/app/Activity;)V")
+    body2 = sc2[a2:b2 + 1]
+    if any(BUILDSEL in ln for ln in body2):
+        fail("la verificacion de (A) fallo tras parchear")
+    if not any("buildRefSpinner" in ln for ln in body2):
+        fail("la Referencia (buildRefSpinner) desaparecio de show()")
+    print("  OK [comparador sin selector manual; Referencia intacta]")
+else:
+    fail("buildSizeSelector aparece %d veces en show() (se esperaba 1)" % n_sel)
+
+# ---------------------------------------------------------------- (B) CarForm.show: traccion en el formulario
+print("== (B) CarForm.show: traccion en el formulario general ==")
+cf_lines = read(CF).split("\n")
+help_idx = [i for i, ln in enumerate(cf_lines) if HELP_TXT in ln]
+if len(help_idx) != 1:
+    fail("el texto de ayuda aparece %d veces (se esperaba 1)" % len(help_idx))
+hi = help_idx[0]
+ma, mb, decl = enclosing_method(cf_lines, hi)
+if ma is None or decl is None or "show(" not in decl:
+    fail("el texto de ayuda no esta dentro de un show()")
+show_body = cf_lines[ma:mb + 1]
+if any(BUILDSEL in ln for ln in show_body):
+    print("  el formulario YA llama a buildSizeSelector: la traccion")
+    print("  ya esta ahi (no se duplica).")
+elif any(ADDSPIN in ln for ln in show_body):
+    print("  ya esta aplicado en CarForm.show (se salta)")
+else:
+    # Verificar registros: v10 = layout (addView), v15 = Activity.
+    if not any(re.search(r"invoke-virtual \{v10, .*Landroid/widget/LinearLayout;->addView", ln)
+               for ln in show_body):
+        fail("v10 no parece ser el layout en show() (no hay addView con v10)")
+    if not any("invoke-static {v15," in ln for ln in show_body):
+        fail("v15 no parece ser la Activity en show()")
+    backup(CF)
+    cf_lines = read(CF).split("\n")
+    help_idx = [i for i, ln in enumerate(cf_lines) if HELP_TXT in ln]
+    hi = help_idx[0]
+    nuevo = ("    " + MARK_B + "\n"
+             "    invoke-static {v10, v15}, Lcom/mod/" + ADDSPIN + "\n"
+             "\n")
+    cf_lines[hi:hi] = [nuevo.rstrip("\n")]
+    write(CF, "\n".join(cf_lines))
+    cf2 = read(CF).split("\n")
+    ma2, mb2, _ = enclosing_method(cf2, [i for i, ln in enumerate(cf2)
+                                         if HELP_TXT in ln][0])
+    body2 = cf2[ma2:mb2 + 1]
+    if sum(1 for ln in body2 if ADDSPIN in ln) != 1:
+        fail("la verificacion de (B) fallo tras parchear")
+    print("  OK [traccion agregada al formulario general]")
+
+print("LISTO. Marca: simplificar_creacion")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - abrir el comparador: solo se ve la Referencia y la vista")
+print("    previa, sin lienzo ni curva ni escala ni traccion.")
+print("  - en el formulario general esta el selector de Traccion")
+print("    (por defecto Automatica).")
+print("  - crear un auto: sale con plantilla/curva/lienzo automaticos.")

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BUSCAR NITRO TIEMPO — diagnóstico (2 dic).
+1) Qué revisa Car.hasNitro().
+2) De dónde saca CarSetting su nitroTime (constructor / creación).
+3) Dónde se crea el CarSetting del héroe para la carrera.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/buscar_nitro_tiempo.txt
+"""
+import os, re
+
+BASE = "dec_totalfix/smali_classes2"
+
+def mostrar(archivo, patron, antes=300, despues=600, titulo=""):
+    if not os.path.exists(archivo):
+        print("NO EXISTE:", archivo); return
+    with open(archivo, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    print("\n=== %s ===" % titulo)
+    for m in re.finditer(patron, txt):
+        ini = txt.rfind("\n", 0, max(0, m.start() - antes)) + 1
+        fin = txt.find("\n", m.end() + despues)
+        if fin < 0: fin = len(txt)
+        print("---", archivo)
+        print(txt[ini:fin][:1400])
+        print()
+
+# 1) hasNitro en Car
+mostrar(BASE + "/com/creativemobile/engine/game/Car.smali",
+        r"\.method public hasNitro\(\)Z",
+        antes=0, despues=900, titulo="1) Car.hasNitro()")
+
+# 2) CarSetting: constructor y getNitroTime/setNitroTime
+mostrar(BASE + "/com/creativemobile/engine/game/CarSetting.smali",
+        r"nitroTime",
+        antes=200, despues=500, titulo="2) CarSetting nitroTime (todas las menciones)")
+
+# 3) Dónde se crea el CarSetting del héroe (RaceView init / setHeroCar)
+mostrar(BASE + "/com/creativemobile/engine/view/race/RaceView.smali",
+        r"new-instance.*CarSetting",
+        antes=400, despues=700, titulo="3) Creación de CarSetting en RaceView")

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+COMPARADOR (tercera sección del creador).
+- Copia SizeCompare.smali + SizeCompare$1/2/3.smali a dec_totalfix/smali_classes5/com/mod/.
+- Quita el selector de tamaño del formulario (se mueve al comparador).
+- CarForm$5.onClick: en vez de llamar a CarCreator.create() directo, guarda
+  los 22 parámetros en los estáticos de SizeCompare y muestra el comparador.
+  El botón "Crear auto" del comparador llama a SizeCompare.doCreate().
+Requiere: SizeCompare.smali, SizeCompare_1.smali, SizeCompare_2.smali,
+SizeCompare_3.smali en trabajo/ (adjuntos), y los parches de tamaño aplicados.
+Se puede correr dos veces (si falló la primera, restaura del .antes_comparador).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_comparador_totalfix.txt
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+TRABAJO = "trabajo"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_comparador"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+# ---------------------------------------------------------------- 1) copiar SizeCompare
+print("== Copiar SizeCompare ==")
+for src_fn, dst_fn in [("SizeCompare.smali", "SizeCompare.smali"),
+                      ("SizeCompare_1.smali", "SizeCompare$1.smali"),
+                      ("SizeCompare_2.smali", "SizeCompare$2.smali"),
+                      ("SizeCompare_3.smali", "SizeCompare$3.smali"),
+                      ("SizeCompare_4.smali", "SizeCompare$4.smali")]:
+    src = os.path.join(TRABAJO, src_fn)
+    dst = os.path.join(BASE, dst_fn)
+    if not os.path.exists(src):
+        print("ERROR: falta %s en trabajo/ (descarga los 4 archivos .smali)" % src_fn)
+        sys.exit(1)
+    shutil.copy2(src, dst)
+    print("  OK [copia %s]" % src_fn)
+
+# ---------------------------------------------------------------- 2) CarForm: quitar selector del formulario
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+s = read(CF)
+old = "    invoke-static {v10, v15}, Lcom/mod/CarForm;->buildSizeSelector(Landroid/widget/LinearLayout;Landroid/app/Activity;)V\n\n"
+n = s.count(old)
+if n == 1:
+    s = s.replace(old, "", 1)
+    write(CF, s)
+    print("  OK [cf-quita-selector]")
+elif n == 0:
+    print("  (selector ya estaba quitado, se salta)")
+else:
+    print("ERROR [cf-quita-selector]: ancla aparece %d veces" % n); sys.exit(1)
+
+# ---------------------------------------------------------------- 3) CarForm$5: quitar applySize y desviar a SizeCompare
+C5 = os.path.join(BASE, "CarForm$5.smali")
+print("== CarForm$5 ==")
+backup(C5)
+s5 = read(C5)
+# Si ya se aplicó el comparador (versión con el error de v29), restaurar del respaldo
+if "cmpBase" in s5:
+    b = C5 + ".antes_comparador"
+    if os.path.exists(b):
+        shutil.copy2(b, C5)
+        s5 = read(C5)
+        print("  (restaurado de .antes_comparador para re-aplicar el fix)")
+    else:
+        print("ERROR: CarForm$5 ya tiene el comparador pero no hay respaldo"); sys.exit(1)
+# 3a) quitar el applySize() previo al create (si existe)
+old_a = "    invoke-static {}, Lcom/mod/CarForm;->applySize()V\n\n"
+n = s5.count(old_a)
+if n == 1:
+    s5 = s5.replace(old_a, "", 1)
+    print("  OK [c5-quita-applysize]")
+elif n == 0:
+    print("  (applySize ya estaba quitado, se salta)")
+else:
+    print("ERROR [c5-quita-applysize]: ancla aparece %d veces" % n); sys.exit(1)
+# 3b) reemplazar la llamada a create() + manejo de error por guardar params + mostrar comparador
+old_b = """    invoke-static/range {v2 .. v27}, Lcom/mod/CarCreator;->create([BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIFIFLjava/lang/String;Ljava/lang/String;DDDDZZZII)Ljava/lang/String;
+
+    move-result-object v2
+
+    if-eqz v2, :cond_13
+
+    .line 485
+    iget-object v1, v0, Lcom/mod/CarForm$5;->val$act:Landroid/app/Activity;
+
+    invoke-static {v1, v2}, Lcom/mod/CarForm;->toast(Landroid/app/Activity;Ljava/lang/String;)V
+
+    return-void"""
+new_b = """    sput-object v2, Lcom/mod/SizeCompare;->cmpBase:[B
+
+    sput-object v3, Lcom/mod/SizeCompare;->cmpRoute:Ljava/lang/String;
+
+    sput-object v4, Lcom/mod/SizeCompare;->cmpPhoto:Ljava/lang/String;
+
+    sput-object v5, Lcom/mod/SizeCompare;->cmpName:Ljava/lang/String;
+
+    sput-object v6, Lcom/mod/SizeCompare;->cmpBrand:Ljava/lang/String;
+
+    sput-object v7, Lcom/mod/SizeCompare;->cmpDesc:Ljava/lang/String;
+
+    sput v8, Lcom/mod/SizeCompare;->cmpI1:I
+
+    sput v9, Lcom/mod/SizeCompare;->cmpI2:I
+
+    sput v10, Lcom/mod/SizeCompare;->cmpF1:F
+
+    sput v11, Lcom/mod/SizeCompare;->cmpI3:I
+
+    sput v12, Lcom/mod/SizeCompare;->cmpF2:F
+
+    sput-object v13, Lcom/mod/SizeCompare;->cmpSound:Ljava/lang/String;
+
+    sput-object v14, Lcom/mod/SizeCompare;->cmpLogo:Ljava/lang/String;
+
+    sput-wide v15, Lcom/mod/SizeCompare;->cmpRear:D
+
+    sput-wide v17, Lcom/mod/SizeCompare;->cmpFront:D
+
+    sput-wide v19, Lcom/mod/SizeCompare;->cmpWheelY:D
+
+    sput-wide v21, Lcom/mod/SizeCompare;->cmpRimR:D
+
+    sput-boolean v23, Lcom/mod/SizeCompare;->cmpIs4x4:Z
+
+    sput-boolean v24, Lcom/mod/SizeCompare;->cmpIs3Axle:Z
+
+    sput-boolean v25, Lcom/mod/SizeCompare;->cmpIsTruck:Z
+
+    sput v26, Lcom/mod/SizeCompare;->cmpNitroX:I
+
+    sput v27, Lcom/mod/SizeCompare;->cmpNitroY:I
+
+    sput-object v28, Lcom/mod/SizeCompare;->cmpTemplate:Ljava/lang/String;
+
+    iget-object v1, v0, Lcom/mod/CarForm$5;->val$act:Landroid/app/Activity;
+
+    iget-object v0, v0, Lcom/mod/CarForm$5;->val$dlg:Landroid/app/Dialog;
+
+    sput-object v0, Lcom/mod/SizeCompare;->cmpFormDlg:Landroid/app/Dialog;
+
+    invoke-static {v1}, Lcom/mod/SizeCompare;->show(Landroid/app/Activity;)V
+
+    return-void"""
+n = s5.count(old_b)
+if n != 1:
+    print("ERROR [c5-comparador]: ancla aparece %d veces" % n); sys.exit(1)
+s5 = s5.replace(old_b, new_b, 1)
+write(C5, s5)
+print("  OK [c5-comparador]")
+print("LISTO. Marca: cond_comparador")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR DEALERGEARS — recompila DealerGears.java e instala su smali.
+PROBLEMA: tras hornear los 4 Koenigsegg la base tiene 118 autos, pero
+DealerGears.BASE_COUNT seguia en 114. El Golf Mk1 (indice 0 en
+creados) recibia tipo 114 + 0 = 114, y ese 114 ahora es el Jesko
+Attack en base, asi que al entrar a carrera con el Golf salia el
+Attack. Es el mismo bug que con el Monte Carlo cuando BASE_COUNT
+estaba en 112.
+SOLUCIÓN: BASE_COUNT 114 -> 118 en DealerGears.java (ya editado).
+Este script lo recompila (javac + d8 + baksmali) e instala el
+DealerGears.smali (+ clases internas si las hay).
+Requiere en trabajo/: DealerGears.java (con BASE_COUNT = 118).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_dealergears.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+SRC = "trabajo/DealerGears.java"
+if not os.path.exists(SRC):
+    print("ERROR: no está", SRC, "(baja DealerGears.java a trabajo/)"); sys.exit(1)
+print("== Compilar DealerGears.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+shutil.copy2(SRC, "java/src/com/mod/DealerGears.java")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/DealerGears.java"], "javac")
+clases = sorted(glob.glob("java/out/com/mod/DealerGears*.class"))
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+print("== Instalar DealerGears.smali (+ internas) ==")
+for src in sorted(glob.glob("java/smali/com/mod/DealerGears*.smali")):
+    name = os.path.basename(src)
+    dst = os.path.join(BASE, name)
+    if os.path.exists(dst):
+        bak = dst + ".antes_base118"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+            print("  respaldo:", bak)
+    shutil.copy2(src, dst)
+    print("  OK [", name, "]")
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("El Golf Mk1 ya debe entrar a carrera como Golf, no como Jesko Attack.")

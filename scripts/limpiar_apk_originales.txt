@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LIMPIAR APK A SOLO ORIGINALES (5 dic).
+Deja el APK con TODAS las mejoras/fixes instalados pero SOLO con los
+autos originales de cars.bin (sin horneados ni creados). Melissa vuelve
+a meter los autos frescos, que saldrán con niveles coherentes (el auto
+nuevo de prueba salió en nivel 7) y con tamaño predecible gracias al
+sistema de plantillas ya fixeado (lienzo sigue a la referencia,
+auto-plantilla sin creados, TemplatePicker manual).
+
+Qué hace:
+  1. Respalda dec_totalfix/assets/cars.bin y trabajo/DealerGears.java
+     en trabajo/respaldo_limpio/ (sin sobrescribir un respaldo previo).
+  2. Lee cars.bin, identifica los horneados POR NOMBRE contra la lista
+     BAKED_GENERATED de DealerGears.java (NO por índice fijo: el primer
+     horneado puede ser el 110 o el 112 según la build real) y escribe
+     un cars.bin nuevo con SOLO los originales (mismo formato).
+  3. Borra las imágenes de los horneados de
+     dec_totalfix/assets/graphics/cars/ (con respaldo previo en
+     trabajo/respaldo_limpio/imagenes_horneados/).
+  4. Actualiza DealerGears.java: BASE_COUNT y ORIGINAL_COUNT = número
+     de originales que quedaron, BAKED_GENERATED vacío. Nada más.
+     (ORIGINAL_COUNT también se actualiza: es la frontera
+     original/generado que usa isGeneratedCar; con 110 originales, los
+     creados toman tipo 110+i y con el 112 viejo los dos primeros no se
+     detectarían como generados por tipo.)
+  5. Genera trabajo/dealer_gears_limpio.txt (solo entradas de
+     originales, si las hay) a partir del dealer_gears.txt del teléfono.
+  6. Genera trabajo/cars_extra_vacio.bin (conteo 0) para subir al
+     teléfono (los creados se van; ella los rehará).
+  NO toca ningún fix (CurvePicker, TractionPicker, TemplatePicker,
+  lienzo/referencia, NitroView bbox, auto-plantilla sin creados, parches
+  de nivel v1+v2, botones CORRER/MI GARAGE, SIGUIENTE, guarda nitro,
+  generador 1-10 marchas, parseo ".0" de DealerGears).
+  NO borra los logos Pronello/Puma horneados (los va a volver a usar).
+  NO sube nada al teléfono (eso lo hace Melissa aparte).
+
+Idempotente: si se corre dos veces, la segunda dice YA LIMPIO y no
+toca nada. Aborto limpio si algo no cuadra (no escribe nada a medias).
+
+Uso (desde la raíz del proyecto):
+  python3 trabajo/limpiar_apk_originales.txt
+Después:
+  python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+  adb push trabajo/dealer_gears_limpio.txt /sdcard/addcars/assets/dealer_gears.txt
+  adb push trabajo/cars_extra_vacio.bin /sdcard/addcars/cars_extra.bin
+"""
+import glob
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from datetime import datetime
+
+CARSBIN = "dec_totalfix/assets/cars.bin"
+IMGDIR_CANDIDATOS = ["dec_totalfix/assets/graphics/cars"]
+DG_JAVA_CANDIDATOS = ["trabajo/DealerGears.java",
+                      "DealerGears.java",
+                      "java/src/com/mod/DealerGears.java"]
+RESPALDO_DIR = "trabajo/respaldo_limpio"
+IMG_RESPALDO = os.path.join(RESPALDO_DIR, "imagenes_horneados")
+PHONE_DG = "/sdcard/addcars/assets/dealer_gears.txt"
+TMP_DG = "/tmp/dealer_gears_actual.txt"
+OUT_DG_LIMPIO = "trabajo/dealer_gears_limpio.txt"
+OUT_EXTRA_VACIO = "trabajo/cars_extra_vacio.bin"
+
+# Respaldo si no se puede leer la lista del DealerGears.java vivo.
+FALLBACK_BAKED = [
+    "MonteCarlo_SS_MX", "Golf_GTI_24",
+    "Jesko_Attack", "Jesko_Absolut", "CCGT", "One_1",
+    "Golf_GTI_Mk1", "05_Red_Race", "05_Silver_Race", "MXT_Carbon",
+    "Huayra_Ford", "Huayra_Ford_A", "Huayra_Spyder", "Huayra_Spyder_A",
+    "GT_1966", "GTE_1600s", "GTB_S2", "GT_Red", "GT_Cabrio",
+    "Regera",
+]
+
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode("utf-16le", "replace"), a + ln
+
+
+def rec_end(d, o):
+    _, o = utf(d, o)          # name
+    _, o = utf(d, o)          # desc
+    o += 40                   # bloque de ints
+    ng = struct.unpack_from("<i", d, o)[0]
+    o += 4 + 4 * ng           # marchas
+    nm = struct.unpack_from("<i", d, o)[0]
+    o += 4 + 8 * nm           # curva (m pares X,Y)
+    o += 12 * 4 + 63          # 12 floats + 63 B
+    _, o = utf(d, o)          # logo
+    _, o = utf(d, o)          # vacío
+    _, o = utf(d, o)          # vacío
+    o += 20
+    _, o = utf(d, o)          # "Wheel0"
+    _, o = utf(d, o)          # "Wheel0"
+    o += 8 + 28 + 1 + 4
+    return o
+
+
+def parse_carsbin(d):
+    """Devuelve [(nombre, inicio, fin)] de cada registro."""
+    if len(d) < 12:
+        raise ValueError("cars.bin demasiado chico (< 12 B)")
+    n = struct.unpack_from("<i", d, 8)[0]
+    if n < 0 or n > 10000:
+        raise ValueError(f"conteo absurdo en offset 8: {n}")
+    recs = []
+    o = 12
+    for i in range(n):
+        if o >= len(d):
+            raise ValueError(f"registro {i}: offset {o} fuera del archivo "
+                             f"({len(d)} B)")
+        name, _ = utf(d, o)
+        fin = rec_end(d, o)
+        if fin > len(d) or fin <= o:
+            raise ValueError(f"registro {i} ({name}): fin {fin} inválido")
+        recs.append((name, o, fin))
+        o = fin
+    if o != len(d):
+        print(f"AVISO: tras {n} registros quedan {len(d) - o} B sin leer")
+    return recs
+
+
+def baked_from_java(text):
+    """Saca los nombres de BAKED_GENERATED del DealerGears.java vivo.
+    Devuelve [] si la lista ya está vacía, None si no se puede leer."""
+    i = text.find("BAKED_GENERATED")
+    if i < 0:
+        return None
+    j = text.find("java.util.Arrays.asList(", i)
+    if j < 0:
+        return []  # ya está vacío (sin asList)
+    k = text.find("));", j)
+    if k < 0:
+        return None
+    return re.findall(r'"([^"]+)"', text[j:k])
+
+
+def norm(s):
+    return s.replace("_", "").replace(" ", "").lower()
+
+
+def respaldo_sin_sobrescribir(origen, destino):
+    """Copia origen a destino; si destino ya existe, usa sufijo de fecha."""
+    if os.path.exists(destino):
+        base, ext = os.path.splitext(destino)
+        destino = f"{base}.{datetime.now().strftime('%Y%m%d_%H%M%S')}{ext}"
+        print(f"  (respaldo previo ya existía, se guarda como {destino})")
+    shutil.copy2(origen, destino)
+    return destino
+
+
+def buscar_imgdir(baked_ejemplo):
+    for cand in IMGDIR_CANDIDATOS:
+        if os.path.isdir(cand):
+            return cand
+    # Fallback: buscar en dec_totalfix/assets/ el dir con un _Detail del horneado
+    for d in glob.glob("dec_totalfix/assets/**/"):
+        if os.path.isfile(os.path.join(d, baked_ejemplo + "_Detail.png")):
+            return d.rstrip("/")
+    return None
+
+
+def main():
+    print("== LIMPIAR APK A SOLO ORIGINALES ==")
+
+    # --- 0. Prerrequisitos (antes de tocar nada) ---
+    if not os.path.isfile(CARSBIN):
+        print(f"ERROR: no está {CARSBIN} (corre desde la raíz del proyecto)")
+        sys.exit(1)
+    dg_java = None
+    for cand in DG_JAVA_CANDIDATOS:
+        if os.path.isfile(cand):
+            dg_java = cand
+            break
+    if dg_java is None:
+        print("ERROR: no se encontró DealerGears.java en: "
+              + ", ".join(DG_JAVA_CANDIDATOS))
+        sys.exit(1)
+    print(f"DealerGears.java: {dg_java}")
+
+    java_txt = open(dg_java, "r", encoding="utf-8", errors="replace").read()
+    baked = baked_from_java(java_txt)
+    if baked is None:
+        print("AVISO: no se pudo leer BAKED_GENERATED del java, "
+              "se usa la lista fija de 20 nombres")
+        baked = list(FALLBACK_BAKED)
+    baked_set = set(baked)
+    print(f"BAKED_GENERATED ({len(baked)} nombres): {', '.join(baked)}")
+
+    d = open(CARSBIN, "rb").read()
+    try:
+        recs = parse_carsbin(d)
+    except ValueError as e:
+        print(f"ERROR: no se pudo parsear {CARSBIN}: {e}")
+        sys.exit(1)
+    print(f"cars.bin actual: {len(recs)} autos ({len(d)} B)")
+
+    # --- 1. Identificar horneados por NOMBRE ---
+    horneados = [(i, n) for i, (n, _, _) in enumerate(recs)
+                 if n in baked_set]
+    kept = [(i, n, s, e) for i, (n, s, e) in enumerate(recs)
+            if n not in baked_set]
+    faltan = [b for b in baked if b not in {n for n, _, _ in recs}]
+    if faltan:
+        print("AVISO: estos nombres de BAKED_GENERATED NO están en "
+              f"cars.bin: {', '.join(faltan)} (no se quita nada por ellos)")
+    if horneados:
+        idxs = [i for i, _ in horneados]
+        print(f"Horneados en cars.bin: {len(horneados)} "
+              f"(índices {min(idxs)}-{max(idxs)}"
+              + ("" if max(idxs) - min(idxs) + 1 == len(idxs)
+                 else " — NO contiguos, se quitan por nombre igual")
+              + f"): {', '.join(n for _, n in horneados)}")
+    else:
+        print("No hay ningún horneado en cars.bin.")
+
+    n_orig = len(kept)
+
+    # --- 2. Idempotencia: si ya está limpio, no tocar nada ---
+    m_base = re.search(r"public static final int BASE_COUNT = (\d+);", java_txt)
+    m_orig = re.search(r"public static final int ORIGINAL_COUNT = (\d+);",
+                       java_txt)
+    baked_vacio = baked_from_java(java_txt) == []
+    java_ok = (m_base and int(m_base.group(1)) == n_orig
+               and m_orig and int(m_orig.group(1)) == n_orig
+               and baked_vacio)
+    if not horneados and java_ok:
+        print(f"YA LIMPIO: cars.bin ya tiene solo {n_orig} originales y "
+              "DealerGears.java ya está en limpio. No se tocó nada.")
+        sys.exit(0)
+    if not horneados:
+        print(f"cars.bin ya está limpio ({n_orig} originales), "
+              "solo falta actualizar DealerGears.java.")
+
+    # --- 3. Respaldos ---
+    os.makedirs(RESPALDO_DIR, exist_ok=True)
+    rb_cars = respaldo_sin_sobrescribir(
+        CARSBIN, os.path.join(RESPALDO_DIR, "cars.bin.antes_limpio"))
+    rb_java = respaldo_sin_sobrescribir(
+        dg_java, os.path.join(RESPALDO_DIR, "DealerGears.java.antes_limpio"))
+    print(f"Respaldo cars.bin: {rb_cars}")
+    print(f"Respaldo DealerGears.java: {rb_java}")
+
+    # --- 4. Nuevo cars.bin con solo originales ---
+    nuevo = bytearray(d[:12])
+    struct.pack_into("<i", nuevo, 8, n_orig)
+    for _, _, s, e in kept:
+        nuevo += d[s:e]
+    open(CARSBIN, "wb").write(bytes(nuevo))
+    # Verificar re-parseando lo escrito; si falla, restaurar todo.
+    try:
+        recs2 = parse_carsbin(bytes(nuevo))
+        assert len(recs2) == n_orig, "conteo distinto al dicho"
+        assert all(n not in baked_set for n, _, _ in recs2), \
+            "quedó un horneado en el nuevo cars.bin"
+    except (ValueError, AssertionError) as e:
+        print(f"ERROR: el nuevo cars.bin no verifica ({e}). "
+              "Se restaura el respaldo y no se sigue.")
+        shutil.copy2(rb_cars, CARSBIN)
+        shutil.copy2(rb_java, dg_java)
+        sys.exit(1)
+    print(f"cars.bin nuevo: {n_orig} autos ({len(nuevo)} B)")
+    print("Originales que quedan:")
+    for i, (n, _, _) in enumerate(recs2):
+        print(f"  {i}: {n}")
+
+    # --- 5. DealerGears.java: BASE_COUNT, ORIGINAL_COUNT, BAKED vacío ---
+    # ANTES de borrar imágenes: si esto falla, no se ha tocado nada más.
+    nuevo_java, n1 = re.subn(
+        r"(public static final int BASE_COUNT = )\d+;",
+        r"\g<1>" + str(n_orig) + ";", java_txt)
+    nuevo_java, n2 = re.subn(
+        r"(public static final int ORIGINAL_COUNT = )\d+;",
+        r"\g<1>" + str(n_orig) + ";", nuevo_java)
+    pat_baked = re.compile(
+        r"(BAKED_GENERATED\s*=\s*\n\s*)"
+        r"new java\.util\.HashSet<String>\(java\.util\.Arrays\.asList\(.*?\)\);",
+        re.DOTALL)
+    nuevo_java, n3 = pat_baked.subn(
+        r"\1new java.util.HashSet<String>();", nuevo_java)
+    if n1 != 1 or n2 != 1 or n3 != 1:
+        # Si la lista ya estaba vacía, el regex no casa: eso también vale.
+        if baked == [] and n1 == 1 and n2 == 1:
+            nuevo_java = java_txt
+            nuevo_java, n1 = re.subn(
+                r"(public static final int BASE_COUNT = )\d+;",
+                r"\g<1>" + str(n_orig) + ";", nuevo_java)
+            nuevo_java, n2 = re.subn(
+                r"(public static final int ORIGINAL_COUNT = )\d+;",
+                r"\g<1>" + str(n_orig) + ";", nuevo_java)
+            n3 = 1
+        if n1 != 1 or n2 != 1 or n3 != 1:
+            print(f"ERROR: no se pudo actualizar DealerGears.java "
+                  f"(BASE {n1}, ORIGINAL {n2}, BAKED {n3}). "
+                  "No se tocó nada más.")
+            sys.exit(1)
+    open(dg_java, "w", encoding="utf-8").write(nuevo_java)
+    print(f"DealerGears.java: BASE_COUNT={n_orig}, "
+          f"ORIGINAL_COUNT={n_orig}, BAKED_GENERATED vacío.")
+
+    # --- 6. Imágenes de horneados (respaldo + borrado) ---
+    imgdir = buscar_imgdir(horneados[0][1]) if horneados else None
+    borradas = 0
+    if not horneados:
+        print("Sin horneados: no hay imágenes que borrar.")
+    elif imgdir is None:
+        print("AVISO: no se encontró el dir de imágenes de autos "
+              "(dec_totalfix/assets/graphics/cars/); las imágenes de "
+              "los horneados NO se borraron, revísalas a mano.")
+    else:
+        os.makedirs(IMG_RESPALDO, exist_ok=True)
+        for _, nombre in horneados:
+            cands = [f"{nombre}.png", f"{nombre}_Detail.png",
+                     f"{nombre}_Disk.png", f"{nombre}_Disk_b.png"]
+            cands += sorted(os.path.basename(p) for p in glob.glob(
+                os.path.join(imgdir, nombre + "_*.png")))
+            vistos = set()
+            for f in cands:
+                if f in vistos:
+                    continue
+                vistos.add(f)
+                p = os.path.join(imgdir, f)
+                if os.path.isfile(p):
+                    shutil.copy2(p, os.path.join(IMG_RESPALDO, f))
+                    os.remove(p)
+                    borradas += 1
+        print(f"Imágenes de horneados borradas: {borradas} "
+              f"(respaldo en {IMG_RESPALDO}/)")
+
+    # --- 7. dealer_gears.txt limpio (solo originales) ---
+    kept_norm = {norm(n) for _, n, _, _ in kept}
+    lineas_orig, quitadas = [], set()
+    r = None
+    try:
+        r = subprocess.run(["adb", "pull", PHONE_DG, TMP_DG],
+                           capture_output=True, text=True)
+    except FileNotFoundError:
+        r = None  # adb no instalado: se genera el archivo vacío
+    if r is None or r.returncode != 0 or not os.path.exists(TMP_DG):
+        print("AVISO: no se pudo bajar el dealer_gears.txt del teléfono "
+              "(adb sin conexión o archivo ausente). Se genera un "
+              "dealer_gears_limpio.txt VACÍO; el juego lo recrea solo "
+              "cuando tunea un auto.")
+    else:
+        for raw in open(TMP_DG, "r", encoding="utf-8",
+                        errors="replace").read().splitlines():
+            l = raw.strip()
+            if not l:
+                continue
+            if "#" in l:
+                nombre = l.split("#", 1)[0].strip()
+            elif ":" in l:
+                nombre = l.split(":", 1)[0].strip()
+            else:
+                print(f"  (línea sin formato, se quita: {l[:60]})")
+                quitadas.add("(sin nombre)")
+                continue
+            if norm(nombre) in kept_norm:
+                lineas_orig.append(l)
+            else:
+                quitadas.add(nombre)
+    os.makedirs("trabajo", exist_ok=True)
+    with open(OUT_DG_LIMPIO, "w", encoding="utf-8") as f:
+        if not lineas_orig:
+            f.write("# dealer_gears limpio: sin entradas "
+                    "(solo originales, nada que tunear todavía)\n")
+        else:
+            f.write("\n".join(lineas_orig) + "\n")
+    print(f"dealer_gears limpio: {len(lineas_orig)} líneas conservadas, "
+          f"quitadas las de: {', '.join(sorted(quitadas)) or 'nadie'} "
+          f"-> {OUT_DG_LIMPIO}")
+
+    # --- 8. cars_extra.bin vacío ---
+    open(OUT_EXTRA_VACIO, "wb").write(struct.pack("<i", 0))
+    print(f"cars_extra vacío (conteo 0, 4 B) -> {OUT_EXTRA_VACIO}")
+
+    print("== LISTO ==")
+    print("Ahora (en orden):")
+    print("  python3 trabajo/instalar_dealergears.txt")
+    print("  bash trabajo/construir-totalfix.txt && "
+          "adb install -r Drag_racing_totalfix.apk")
+    print("  adb push trabajo/dealer_gears_limpio.txt "
+          "/sdcard/addcars/assets/dealer_gears.txt")
+    print("  adb push trabajo/cars_extra_vacio.bin "
+          "/sdcard/addcars/cars_extra.bin")
+    print("Si algo sale mal, el respaldo está en trabajo/respaldo_limpio/ "
+          "(cars.bin.antes_limpio + DealerGears.java.antes_limpio + "
+          "imagenes_horneados/) para volver a los 130 autos.")
+
+
+if __name__ == "__main__":
+    main()

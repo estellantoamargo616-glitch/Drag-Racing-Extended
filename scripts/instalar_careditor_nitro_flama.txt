@@ -1,0 +1,881 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FLAMA REAL DEL NITRO + ARRASTRE DESDE LA IZQUIERDA + LISTA LEGIBLE
+(6 dic, dos arreglos verificados en juego por Melissa).
+Base: beta 7.3 fix + simplificacion + Fase 1 v2.2 + Fase 2 +
+Fase 3 + escala garage (revertida) + fantasma + superponer +
+Fase 4 (marca careditor_fase4) + revert escala inicial (marca
+careditor_escala_inicial: AVAIL 0.28, LINEA_Y 368/480) + escala
+comun (marca careditor_escala_comun: la referencia se dibuja
+con la escala del creado, sComun/sFija) + lista de referencia
+(marca careditor_lista_referencia: AVAIL 0.50, lista deslizable
+con los 110 originales, boton NITRO).
+
+ARREGLO 1 - LISTA LEGIBLE. Las letras de la lista se veian
+GRISES contra el fondo negro y no se leian. El texto de cada
+item pasa a BLANCO (Color.WHITE) con una clase AdapterBlanco
+(getView pone el color). El fondo negro de la lista no cambia,
+ni su scroll ni su comportamiento.
+
+ARREGLO 2 - FLAMA REAL + ARRASTRE DESDE LA IZQUIERDA. El nitro
+se dibujaba como una BARRITA NARANJA (rectangulo 67x22) y como
+es muy pequenita el dedo la tapaba al arrastrar y no se veia
+donde iba. Ahora se dibuja la FLAMA REAL del juego: el bitmap
+de nitro.png (assets "graphics/nitro.png", 67x88, 4 cuadros de
+67x22 apilados; se usa solo el cuadro de arriba, como en el
+juego), cargada con el MISMO codigo que NitroView.loadFlame del
+generador (WheelPicker_rin_indep.txt). Se dibuja en la misma
+posicion y tamano que la barrita (ancla de carrera: esquina
+sup-izq = (nitroX - 0.65, nitroY - 5.5), 67x22 en coordenadas
+del lienzo, escalada por es). La cruz en la base de la flama
+(nitroX+66.35, nitroY+5.5) y la "N" se conservan como puntero.
+Sin flame (no cargo nitro.png): el marcador de respaldo del
+generador (circulo naranja en la base), no un cuadro.
+
+ARRASTRE DESDE LA IZQUIERDA: en modo NITRO la base de la flama
+sigue al punto (dedoX + ARRASTRE_DX, dedoY), no al dedo directo:
+el dedo queda a la izquierda y la flama a la derecha, visible
+sin que el dedo la tape. ARRASTRE_DX = 220 px de pantalla.
+Justificacion: la flama mide 67*es en pantalla (~130 px a x1.00
+con AVAIL 0.50 y lienzo 400; ~195 px a x1.48) y el dedo tapa
+~60-70 px a la derecha del punto de contacto (un dedo cubre
+unos 110-150 px de ancho en esta pantalla de 2400 px); 220 px
+deja el borde izquierdo de la flama ~89 px a la derecha del
+dedo a x1.00 (entera visible, con margen) y a x1.48 su borde
+izquierdo cae ~26 px a la derecha del centro del dedo (la punta
+izquierda puede rozar el borde del dedo, pero el cuerpo y la
+cruz de la base, el puntero, quedan siempre visibles). Es un
+desplazamiento FIJO en pantalla (no en lienzo): la posicion
+que se GUARDA sigue siendo la de la flama, no la del dedo
+(moverNitroA invierte la transformacion completa con
+aLienzoX/Y; enteros, clamp -400..400 / -100..300, ancla
+-0.65/-5.5, todo igual que antes). El toast del boton NITRO
+ahora avisa que la flama queda a la derecha del dedo.
+
+NO se tocan: AVAIL (0.50), la escala comun (sComun/sFija), la
+calibracion, la lista (salvo el color del texto), GUARDAR /
+RESTAURAR / VOLVER (salvo el texto del toast del NITRO),
+BrandListView, CarForm, CarCreator, CarBuilder, SizeCompare,
+WheelPicker/NitroView, DealerGears, ImageProc, CarImages,
+cars.bin, precios, curvas, guardado, logos ni sonidos.
+
+Las clases internas pasan de 10 a 11 (CarEditor, $1-$7,
+$Datos, CarEditor$AdapterBlanco, CarEditorView). AdapterBlanco
+es una clase interna con NOMBRE propio (no anonima) para no
+renumerar las $1-$7 de los botones (GUARDAR $3, RESTAURAR $4,
+VOLVER $5, NITRO $6, lista $7).
+
+Idempotente: si ya esta aplicado, lo dice y no hace nada (no
+recompila ni reinstala). Si las anclas no cuadran, aborta
+limpio sin cambiar nada. Respaldos .antes_nitro_flama (no se
+sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_careditor_nitro_flama.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego:
+  - EDITAR AUTO -> lista de creados -> elegir Tsuru_GSR_2000.
+  - La lista de la derecha se lee: letras BLANCAS sobre fondo
+    negro (BMW_M3, MB_CLS_63, Porsche_911, ...); el scroll y
+    el toque siguen igual.
+  - Boton NITRO (NITRO: ON): la flama es la FLAMA REAL del
+    juego (no la barrita naranja), con su cruz en la base y la
+    "N". Al arrastrar con 1 dedo, la flama queda a la DERECHA
+    del dedo, visible sin taparla; la base (cruz) sigue al
+    punto (dedoX + 220, dedoY).
+  - GUARDAR escribe la posicion de la flama (verificar en
+    carrera); al desactivar el NITRO, el arrastre vuelve a
+    mover el auto. Pellizcar/arrastrar/GUARDAR/RESTAURAR/
+    VOLVER siguen igual; la calibracion no cambio.
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_nitro_flama"
+BAK = ".antes_nitro_flama"
+
+# Base esperada: lista de referencia (AVAIL 0.50, LINEA_Y
+# 368/480, sComun/sFija en la vista, modo nitro, lista).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.50f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 11 clases (antes 10): + CarEditor$AdapterBlanco (lista).
+ESPERADAS_11 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali",
+    "CarEditor$Datos.smali", "CarEditor$AdapterBlanco.smali",
+    "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  AVISO: no se hallo el texto de %s; el codigo si "
+              "se cambia" % que)
+        return texto
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    return texto.replace(viejo, nuevo)
+
+# ============================================ CarEditorView.java
+# Imports: BitmapFactory para cargar la flama (loadFlame).
+VIEJO_IMP = """import android.graphics.Bitmap;
+import android.graphics.Canvas;"""
+NUEVO_IMP = """import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;"""
+
+# Constante del desplazamiento (arrastre desde la izquierda).
+VIEJO_FLAMA_C = """    static final float FLAMA_BASE_X = 66.35f;
+    static final float FLAMA_BASE_Y = 5.5f;"""
+NUEVO_FLAMA_C = """    static final float FLAMA_BASE_X = 66.35f;
+    static final float FLAMA_BASE_Y = 5.5f;
+    // ARRASTRE DESDE LA IZQUIERDA (6 dic, verificado en juego
+    // que el dedo tapa la flama): en modo NITRO la base de la
+    // flama sigue al punto (dedoX + ARRASTRE_DX, dedoY), no al
+    // dedo directo: el dedo queda a la izquierda y la flama a
+    // la derecha, visible sin que el dedo la tape. 220 px de
+    // pantalla: la flama mide 67*es en pantalla (~130 px a
+    // x1.00 con AVAIL 0.50 y lienzo 400) y el dedo tapa ~60-70
+    // px a la derecha del punto de contacto; 220 px deja el
+    // borde izquierdo de la flama ~89 px a la derecha del dedo
+    // a x1.00 (entera visible, con margen). A x1.48 la flama
+    // mide ~195 px y su borde izquierdo cae ~26 px a la derecha
+    // del centro del dedo (el cuerpo y la cruz quedan visibles).
+    // Es un desplazamiento FIJO en pantalla (no en lienzo): la
+    // posicion que se guarda sigue siendo la de la flama, no la
+    // del dedo.
+    static final float ARRASTRE_DX = 220f;"""
+
+# Campo: el bitmap de la flama real.
+VIEJO_CAMPO_D = """    final CarEditor.Datos d;
+    final Paint paint;"""
+NUEVO_CAMPO_D = """    final CarEditor.Datos d;
+    final Bitmap flame; // flama real de nitro.png (67x22)
+    final Paint paint;"""
+
+# Campo: el Paint con filtro para dibujar la flama.
+VIEJO_CAMPO_P = """    final Paint paintGuia;
+    final float dens;"""
+NUEVO_CAMPO_P = """    final Paint paintGuia;
+    final Paint paintFlama; // dibuja la flama con filtro
+    final float dens;"""
+
+# Constructor: cargar la flama.
+VIEJO_CTOR = """        super(ctx);
+        d = datos;
+        nitroX = datos.nitroX;
+        nitroY = datos.nitroY;"""
+NUEVO_CTOR = """        super(ctx);
+        d = datos;
+        flame = loadFlame(ctx);
+        nitroX = datos.nitroX;
+        nitroY = datos.nitroY;"""
+
+# Constructor: inicializar el Paint de la flama.
+VIEJO_PN = """        paintNaranja = new Paint();
+        paintNaranja.setAntiAlias(true);
+        paintNaranja.setColor(Color.rgb(255, 140, 0));
+        paintNaranja.setStyle(Paint.Style.FILL);"""
+NUEVO_PN = """        paintNaranja = new Paint();
+        paintNaranja.setAntiAlias(true);
+        paintNaranja.setColor(Color.rgb(255, 140, 0));
+        paintNaranja.setStyle(Paint.Style.FILL);
+        // Flama real: con filtro para que escale suave.
+        paintFlama = new Paint(Paint.FILTER_BITMAP_FLAG);"""
+
+# Metodo loadFlame (tras clampInt): mismo codigo que
+# NitroView.loadFlame del generador.
+VIEJO_CLAMP = """    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }"""
+NUEVO_CLAMP = """    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    // Carga la FLAMA REAL del juego (mismo codigo que
+    // NitroView.loadFlame del generador): assets
+    // "graphics/nitro.png" (67x88, 4 cuadros de 67x22 apilados);
+    // se usa solo el cuadro de arriba, como en el juego. null =
+    // no se pudo cargar (entonces se dibuja el marcador de
+    // respaldo del generador, un circulo naranja, no un cuadro).
+    static Bitmap loadFlame(Context ctx) {
+        try {
+            java.io.InputStream is =
+                    ctx.getAssets().open("graphics/nitro.png");
+            Bitmap full = BitmapFactory.decodeStream(is);
+            try { is.close(); } catch (Throwable t) {}
+            if (full == null) return null;
+            Bitmap f = Bitmap.createBitmap(full, 0, 0,
+                    Math.min(67, full.getWidth()),
+                    Math.min(22, full.getHeight()));
+            if (f != full) full.recycle();
+            return f;
+        } catch (Throwable t) {
+            return null;
+        }
+    }"""
+
+# moverNitroA: la base sigue a (dedoX + ARRASTRE_DX, dedoY).
+VIEJO_MOVER = """    void moverNitroA(float sx, float sy) {
+        if (!d.hasNitro) return;
+        nitroX = clampInt(Math.round(aLienzoX(sx) - FLAMA_BASE_X),
+                -400, 400);
+        nitroY = clampInt(Math.round(aLienzoY(sy) - FLAMA_BASE_Y),
+                -100, 300);
+        nitroMovido = true;
+        invalidate();
+    }"""
+NUEVO_MOVER = """    void moverNitroA(float sx, float sy) {
+        if (!d.hasNitro) return;
+        // ARRASTRE DESDE LA IZQUIERDA: la base de la flama sigue
+        // al punto (dedoX + ARRASTRE_DX, dedoY), no al dedo
+        // directo: el dedo queda a la izquierda y la flama a la
+        // derecha, visible sin que el dedo la tape. La posicion
+        // que se guarda sigue siendo la de la flama (aLienzoX/Y
+        // invierten la transformacion completa); el desplazamiento
+        // es solo visual, en pantalla.
+        nitroX = clampInt(Math.round(
+                aLienzoX(sx + ARRASTRE_DX) - FLAMA_BASE_X),
+                -400, 400);
+        nitroY = clampInt(Math.round(aLienzoY(sy) - FLAMA_BASE_Y),
+                -100, 300);
+        nitroMovido = true;
+        invalidate();
+    }"""
+
+# onDraw: la flama real en vez de la barrita naranja.
+VIEJO_FLAMA_DRAW = """                float fw = Math.max(FLAMA_W * es, 8f);
+                float fh = Math.max(FLAMA_H * es, 6f);
+                c.drawRect(fx, fy, fx + fw, fy + fh, paintNaranja);"""
+NUEVO_FLAMA_DRAW = """                float fw = FLAMA_W * es;
+                float fh = FLAMA_H * es;
+                // FLAMA REAL: el bitmap de nitro.png (no la
+                // barrita naranja). Misma posicion y tamano.
+                if (flame != null) {
+                    c.drawBitmap(flame, null,
+                            new RectF(fx, fy, fx + fw, fy + fh),
+                            paintFlama);
+                } else {
+                    // Sin flame (no cargo nitro.png): el marcador
+                    // de respaldo del generador (circulo naranja
+                    // en la base), no un cuadro.
+                    float bcx = eLeft
+                            + (nitroX + FLAMA_BASE_X) * es;
+                    float bcy = eTop
+                            + (nitroY + FLAMA_BASE_Y) * es;
+                    float rr = Math.max(16f * es, 8f);
+                    c.drawCircle(bcx, bcy, rr, paintNaranja);
+                }"""
+
+# Javadoc de la vista (mejor esfuerzo: si no cuadra se avisa).
+VIEJO_JAVADOC_VIEW = """ * Java 8, sin lambdas. Sin clases internas.
+ */"""
+NUEVO_JAVADOC_VIEW = """ * FLAMA REAL + ARRASTRE DESDE LA IZQUIERDA (6 dic): el
+ * nitro se dibujaba como una barrita naranja que el dedo tapaba
+ * al arrastrar. Ahora se dibuja la flama real de nitro.png
+ * (67x22, cuadro de arriba, misma posicion y tamano que la
+ * barrita) y en modo NITRO la base sigue a (dedoX + 220,
+ * dedoY): el dedo queda a la izquierda y la flama a la derecha,
+ * visible. Lo que se guarda sigue siendo la posicion de la
+ * flama. La lista tenia las letras grises sobre fondo negro
+ * (ahora blancas, ver CarEditor.AdapterBlanco).
+ *
+ * Java 8, sin lambdas. Sin clases internas.
+ */"""
+
+# Pares (viejo, nuevo, descripcion) de la vista, a nivel de
+# modulo: los usan aplicar_vista() y el pre-vuelo.
+PARES_VISTA = ((VIEJO_IMP, NUEVO_IMP, "import BitmapFactory"),
+               (VIEJO_FLAMA_C, NUEVO_FLAMA_C, "ARRASTRE_DX"),
+               (VIEJO_CAMPO_D, NUEVO_CAMPO_D, "campo flame"),
+               (VIEJO_CAMPO_P, NUEVO_CAMPO_P, "campo paintFlama"),
+               (VIEJO_CTOR, NUEVO_CTOR, "constructor flame"),
+               (VIEJO_PN, NUEVO_PN, "init paintFlama"),
+               (VIEJO_CLAMP, NUEVO_CLAMP, "loadFlame"),
+               (VIEJO_MOVER, NUEVO_MOVER, "moverNitroA offset"),
+               (VIEJO_FLAMA_DRAW, NUEVO_FLAMA_DRAW, "flama real"))
+
+
+def aplicar_vista():
+    """Aplica los cambios en trabajo/CarEditorView.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Flama real + arrastre en trabajo/CarEditorView.java ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    src = read(JAVA_VIEW)
+    # Idempotencia PRIMERO (antes que la sanidad de base).
+    if "loadFlame" in src and "ARRASTRE_DX" in src \
+            and "paintFlama" in src:
+        print("  loadFlame + ARRASTRE_DX + paintFlama")
+        print("  ya estan en CarEditorView.java: YA esta aplicado.")
+        print("  (no se hace nada)")
+        return False
+    # Sanidad: vista de la lista de referencia (AVAIL 0.50).
+    for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                 "float sComun = 0f;", "float sFija",
+                 "moverNitroA", "modoNitro", "paintNaranja",
+                 "c.drawRect(fx, fy, fx + fw, fy + fh, "
+                 "paintNaranja)"):
+        if need not in src:
+            fail("CarEditorView.java no trae %s (no es el de la "
+                 "lista de referencia?)" % need)
+    for viejo, nuevo, que in PARES_VISTA:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla vista %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de vista %s ya esta (parche a "
+                 "medias? restaura desde .antes_nitro_flama)"
+                 % que)
+    for viejo, nuevo, que in PARES_VISTA:
+        src = src.replace(viejo, nuevo)
+    src = _reemplazar(src, VIEJO_JAVADOC_VIEW, NUEVO_JAVADOC_VIEW,
+                      False, "javadoc vista")
+    for viejo, nuevo, que in PARES_VISTA:
+        if nuevo not in src:
+            fail("verificacion vista: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        # Si el nuevo CONTIENE al viejo (insercion pura), el viejo
+        # debe aparecer exactamente 1 vez (dentro del nuevo); si
+        # no lo contiene, debe haber desaparecido (0 veces).
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion vista: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion vista: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    if "c.drawRect(fx, fy, fx + fw, fy + fh, paintNaranja)" in src:
+        fail("verificacion vista: todavia esta la barrita naranja "
+             "(error interno)")
+    backup(JAVA_VIEW, BAK)
+    write(JAVA_VIEW, src)
+    print("  OK [import BitmapFactory + ARRASTRE_DX 220f]")
+    print("  OK [flame + paintFlama + loadFlame (nitro.png)]")
+    print("  OK [moverNitroA: base a (dedoX + 220, dedoY)]")
+    print("  OK [onDraw: flama real, cruz y N como antes]")
+    print("  (trabajo/CarEditorView.java actualizado; respaldo %s)"
+          % (JAVA_VIEW + BAK))
+    return True
+
+# ============================================ CarEditor.java
+# (1) Clase AdapterBlanco (tras la clase Datos): getView pone el
+# texto en BLANCO. Con nombre propio (no anonima) para no
+# renumerar las $1-$7 de los botones.
+VIEJO_DATOS_FIN = """        boolean hasFx, hasNitro, hasRef, hasFondo;
+        String aviso; // lo que falto cargar (null si todo bien)
+    }"""
+NUEVO_DATOS_FIN = """        boolean hasFx, hasNitro, hasRef, hasFondo;
+        String aviso; // lo que falto cargar (null si todo bien)
+    }
+
+    // Lista de referencia: sus items se ven BLANCOS sobre el
+    // fondo negro (6 dic, verificado en juego: con
+    // simple_list_item_1 salian grises contra el fondo negro y
+    // no se leian). Clase interna con NOMBRE propio (no anonima)
+    // para no renumerar las $1-$7 de los botones (GUARDAR $3,
+    // RESTAURAR $4, VOLVER $5, NITRO $6, lista $7). El fondo
+    // negro de la lista no cambia, ni su scroll ni su
+    // comportamiento.
+    static class AdapterBlanco extends ArrayAdapter<String> {
+        AdapterBlanco(Context c, List<String> nombres) {
+            super(c, android.R.layout.simple_list_item_1, nombres);
+        }
+        @Override
+        public View getView(int pos, View v, ViewGroup p) {
+            View row = super.getView(pos, v, p);
+            ((android.widget.TextView) row).setTextColor(
+                    Color.WHITE);
+            return row;
+        }
+    }"""
+
+# (1) Usar AdapterBlanco en openEditor (en vez del adapter por
+# defecto, que dejaba el texto gris).
+VIEJO_ADAP = """            ArrayAdapter<String> adap = new ArrayAdapter<String>(act,
+                    android.R.layout.simple_list_item_1, nombres);"""
+NUEVO_ADAP = """            // AdapterBlanco: texto BLANCO sobre el fondo negro
+            // (con el adapter por defecto salia gris y no se
+            // leia). La lista, su scroll y su comportamiento no
+            // cambian.
+            ArrayAdapter<String> adap = new AdapterBlanco(act,
+                    nombres);"""
+
+# (2) El toast del boton NITRO avisa que la flama queda a la
+# derecha del dedo (arrastre desde la izquierda).
+VIEJO_TOAST = """                toast(act, on
+                        ? "Mover nitro: arrastra la flama con 1 dedo"
+                        : "Mover nitro: OFF (arrastrar mueve el auto)");"""
+NUEVO_TOAST = """                toast(act, on
+                        ? "Mover nitro: arrastra con 1 dedo (la "
+                        + "flama queda a la derecha del dedo)"
+                        : "Mover nitro: OFF (arrastrar mueve el auto)");"""
+
+# Javadoc del editor (mejor esfuerzo).
+VIEJO_JAVADOC_ED = """ * Java 8, sin lambdas: solo clases internas anonimas.
+ */"""
+NUEVO_JAVADOC_ED = """ * FLAMA REAL + ARRASTRE DESDE LA IZQUIERDA (6 dic): la
+ * lista tenia las letras grises sobre fondo negro (ahora
+ * blancas: AdapterBlanco, getView pone Color.WHITE) y el nitro
+ * se dibujaba como una barrita naranja que el dedo tapaba al
+ * arrastrar. Ahora la vista dibuja la flama real de nitro.png
+ * y en modo NITRO la base sigue a (dedoX + 220, dedoY). Lo que
+ * se guarda sigue siendo la posicion de la flama.
+ *
+ * Java 8, sin lambdas: solo clases internas anonimas.
+ */"""
+
+# Pares (viejo, nuevo, descripcion) del editor.
+PARES_EDITOR = ((VIEJO_DATOS_FIN, NUEVO_DATOS_FIN,
+                 "AdapterBlanco"),
+                (VIEJO_ADAP, NUEVO_ADAP, "adapter blanco"),
+                (VIEJO_TOAST, NUEVO_TOAST, "toast nitro"))
+
+
+def aplicar_editor():
+    """Aplica los cambios en trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Lista legible en trabajo/CarEditor.java ==")
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src = read(JAVA_EDITOR)
+    # Idempotencia PRIMERO (antes que la sanidad de base).
+    if "AdapterBlanco" in src:
+        print("  AdapterBlanco ya esta en CarEditor.java:")
+        print("  YA esta aplicado. (no se hace nada)")
+        return False
+    # Sanidad: editor de la lista de referencia.
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "new ArrayAdapter<String>(act,"):
+        if need not in src:
+            fail("CarEditor.java no trae %s (no es el de la lista "
+                 "de referencia?)" % need)
+    for viejo, nuevo, que in PARES_EDITOR:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla editor %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de editor %s ya esta (parche a "
+                 "medias? restaura desde .antes_nitro_flama)"
+                 % que)
+    for viejo, nuevo, que in PARES_EDITOR:
+        src = src.replace(viejo, nuevo)
+    src = _reemplazar(src, VIEJO_JAVADOC_ED, NUEVO_JAVADOC_ED,
+                      False, "javadoc editor")
+    for viejo, nuevo, que in PARES_EDITOR:
+        if nuevo not in src:
+            fail("verificacion editor: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion editor: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion editor: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    if "new ArrayAdapter<String>(act," in src:
+        fail("verificacion editor: todavia esta el adapter por "
+             "defecto (error interno)")
+    backup(JAVA_EDITOR, BAK)
+    write(JAVA_EDITOR, src)
+    print("  OK [AdapterBlanco: texto BLANCO en la lista]")
+    print("  OK [toast NITRO avisa del arrastre a la derecha]")
+    print("  (trabajo/CarEditor.java actualizado; respaldo %s)"
+          % (JAVA_EDITOR + BAK))
+    return True
+
+# ------------------------------------------------------------------ clase
+def _campo_flotante(sm, nombre):
+    """Valor del campo estatico final <nombre> en el .smali, o None
+    si no se halla su declaracion con valor. baksmali lo escribe
+    como '.field ... <nombre>:F = <valor>f'."""
+    m = re.search(re.escape(nombre) + r":F\s*=\s*([0-9.eE+-]+)f?",
+                  sm)
+    return m.group(1) if m else None
+
+
+def _verificar_escala_smali(sm):
+    """La vista compilada trae AVAIL 0.50 (el agrandado visual) y
+    LINEA_Y 0.7667 (SIN CAMBIO), y ninguno del ajuste garage."""
+    v_avail = _campo_flotante(sm, "AVAIL_FRAC")
+    v_linea = _campo_flotante(sm, "LINEA_Y_FRAC")
+    if v_avail is not None and v_linea is not None:
+        try:
+            if abs(float(v_avail) - 0.5) > 0.001:
+                fail("CarEditorView.smali: AVAIL_FRAC = %s "
+                     "(se esperaba 0.50f)" % v_avail)
+        except ValueError:
+            fail("CarEditorView.smali: AVAIL_FRAC = %s (no numerico)"
+                 % v_avail)
+        if not v_linea.startswith("0.7666666"):
+            fail("CarEditorView.smali: LINEA_Y_FRAC = %s "
+                 "(se esperaba 0.76666665f)" % v_linea)
+    else:
+        print("  AVISO: sin declaracion con valor en el .smali; "
+              "se verifica por literales")
+        if "0.5f" not in sm:
+            fail("CarEditorView.smali: no trae el literal 0.5f")
+        if "0.7666666" not in sm:
+            fail("CarEditorView.smali: no trae el literal "
+                 "0.76666665f")
+    if "0.37f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.37f "
+             "(ajuste garage)")
+    if "0.7395833" in sm:
+        fail("CarEditorView.smali: todavia trae 0.7395833 "
+             "(ajuste garage)")
+    if "0.28f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.28f (AVAIL viejo)")
+
+
+def _verificar_firmas_smali(sm):
+    """La vista compilada trae las firmas con sFija (escala comun,
+    sin cambio), los metodos del modo nitro, loadFlame y el
+    desplazamiento de arrastre."""
+    if "transform(IIFFIF)[F" not in sm:
+        fail("CarEditorView.smali: no trae transform(IIFFIF)[F "
+             "(la firma con sFija de la escala comun)")
+    if "transform(IIFFI)[F" in sm:
+        fail("CarEditorView.smali: todavia trae transform(IIFFI)[F "
+             "(la firma vieja sin sFija)")
+    nuevo_dib = ("dibujarAuto(Landroid/graphics/Canvas;"
+                 "Landroid/graphics/Bitmap;"
+                 "IIIIIIFFIZLandroid/graphics/Paint;F)[F")
+    if nuevo_dib not in sm:
+        fail("CarEditorView.smali: no trae la firma de dibujarAuto "
+             "con sFija")
+    for need in ("setModoNitro", "isModoNitro", "moverNitroA",
+                 "isNitroMovido", "getNitroX", "getNitroY",
+                 "clampInt", "loadFlame", "ARRASTRE_DX"):
+        if need not in sm:
+            fail("CarEditorView.smali: no trae %s (modo nitro / "
+                 "flama)" % need)
+    if ("loadFlame(Landroid/content/Context;)"
+            "Landroid/graphics/Bitmap;") not in sm:
+        fail("CarEditorView.smali: no trae la firma loadFlame"
+             "(Context)Bitmap")
+    if "graphics/nitro.png" not in sm:
+        fail("CarEditorView.smali: no trae graphics/nitro.png "
+             "(la ruta de la flama)")
+
+
+def instalar_clase():
+    print("== Instalar CarEditor.java + CarEditorView.java ==")
+    for src in (JAVA_EDITOR, JAVA_VIEW):
+        if not os.path.exists(src):
+            fail("no esta %s (baja %s a trabajo/)"
+                 % (src, os.path.basename(src)))
+    src_view = read(JAVA_VIEW)
+    if "AVAIL_FRAC = 0.50f" not in src_view \
+            or "moverNitroA" not in src_view \
+            or "loadFlame" not in src_view \
+            or "ARRASTRE_DX" not in src_view \
+            or "graphics/nitro.png" not in src_view:
+        fail("CarEditorView.java no trae AVAIL 0.50f, moverNitroA, "
+             "loadFlame, ARRASTRE_DX y nitro.png antes de compilar "
+             "(no se aplico el cambio?)")
+    if ESPERADO_LINEA not in src_view:
+        fail("CarEditorView.java no trae LINEA_Y 368f/480f antes "
+             "de compilar")
+    src_editor = read(JAVA_EDITOR)
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "setTextColor"):
+        if need not in src_editor:
+            fail("CarEditor.java no trae %s antes de compilar "
+                 "(no se aplico el cambio?)" % need)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put (Fase 4: el guardado parchea el registro
+    # con CarBuilder.put).
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados (el wildcard
+    # falla porque otros archivos necesitan stubs).
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    # LECCION v2.2 (5 dic): hay que copiar TODAS las .smali, no
+    # solo el .smali principal; si falta una interna, el tap
+    # revienta con NoClassDefFoundError. Se exige que CADA .class
+    # de javac tenga su .smali instalado, y ademas las 11.
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan11 = ESPERADAS_11 - halladas
+    if faltan11:
+        fail("no estan las 11 clases: faltan %s"
+             % ", ".join(sorted(faltan11)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames()",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView",
+                            "AdapterBlanco"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX",
+                            "loadFlame", "ARRASTRE_DX",
+                            "graphics/nitro.png"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        # $3=GUARDAR, $4=RESTAURAR, $5=VOLVER, $6=NITRO: los cuatro
+        # son View.OnClickListener (en ese orden en el codigo).
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        # $7 = toque de la lista (AdapterView.OnItemClickListener).
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+        # AdapterBlanco = texto BLANCO en la lista (clase con
+        # nombre propio, no anonima: no renumera las $1-$7).
+        # ArrayAdapter vive AQUI (es su superclase: .super
+        # Landroid/widget/ArrayAdapter;), NO en CarEditor.smali:
+        # el principal solo instancia AdapterBlanco.
+        "CarEditor$AdapterBlanco.smali": ("getView", "setTextColor",
+                                          "ArrayAdapter"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+    # La vista compilada trae AVAIL 0.50 y LINEA_Y 0.7667, las
+    # firmas con sFija, el modo nitro, loadFlame y ARRASTRE_DX.
+    sm_view = read(os.path.join("java/smali/com/mod",
+                                "CarEditorView.smali"))
+    _verificar_escala_smali(sm_view)
+    _verificar_firmas_smali(sm_view)
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas de AMBOS archivos
+    ANTES de parchear nada. Asi un fallo en el editor no deja la
+    vista ya parcheada (atomico entre archivos, no solo por
+    archivo). Si un archivo ya esta aplicado, se salta (es
+    idempotente). No escribe nada."""
+    print("== Pre-vuelo (anclas de ambos archivos) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    vista_ya = ("loadFlame" in src_v and "ARRASTRE_DX" in src_v
+                and "paintFlama" in src_v)
+    editor_ya = ("AdapterBlanco" in src_e)
+    if not vista_ya:
+        for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                     "float sComun = 0f;", "float sFija",
+                     "moverNitroA", "modoNitro", "paintNaranja",
+                     "c.drawRect(fx, fy, fx + fw, fy + fh, "
+                     "paintNaranja)"):
+            if need not in src_v:
+                fail("pre-vuelo vista: no trae %s" % need)
+        for viejo, nuevo, que in PARES_VISTA:
+            n = src_v.count(viejo)
+            if n != 1:
+                fail("pre-vuelo vista %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_v:
+                fail("pre-vuelo vista %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    if not editor_ya:
+        for need in ("nombresOriginales", "cambiarReferencia",
+                     "NITRO: ON", "ListView", "ArrayAdapter",
+                     "new ArrayAdapter<String>(act,"):
+            if need not in src_e:
+                fail("pre-vuelo editor: no trae %s" % need)
+        for viejo, nuevo, que in PARES_EDITOR:
+            n = src_e.count(viejo)
+            if n != 1:
+                fail("pre-vuelo editor %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_e:
+                fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    print("  OK [anclas de ambos archivos]")
+
+
+print("== Flama real + arrastre desde la izquierda + lista legible ==")
+print("  (nitro.png 67x22 en vez de la barrita naranja; base a")
+print("   (dedoX + 220, dedoY); texto de la lista en BLANCO)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_vista = aplicar_vista()
+cambio_editor = aplicar_editor()
+# Idempotencia REAL: no basta con que el Java este parcheado
+# (la primera corrida puede haber fallado en la verificacion
+# del .smali y no haber instalado nada). Solo se salta si el
+# .smali YA instalado en dec_totalfix trae el codigo nuevo;
+# si no, se recompila e instala aunque el Java ya este listo.
+if not cambio_vista and not cambio_editor:
+    vista_ok = False
+    editor_ok = False
+    smali_v = os.path.join(DEST, "CarEditorView.smali")
+    smali_a = os.path.join(DEST, "CarEditor$AdapterBlanco.smali")
+    if os.path.exists(smali_v):
+        txt_v = read(smali_v)
+        vista_ok = ("loadFlame" in txt_v and "ARRASTRE_DX" in txt_v
+                    and "graphics/nitro.png" in txt_v)
+    if os.path.exists(smali_a):
+        txt_a = read(smali_a)
+        editor_ok = ("setTextColor" in txt_a and "ArrayAdapter" in txt_a)
+    if vista_ok and editor_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("No se recompilo ni reinstalo nada.")
+        sys.exit(0)
+    print("  (Java ya parcheado, pero el .smali instalado no trae "
+          "el cambio: se recompila e instala)")
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt "
+      "&& adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - EDITAR AUTO -> lista de creados -> elegir "
+      "Tsuru_GSR_2000.")
+print("  - La lista de la derecha se lee: letras BLANCAS sobre")
+print("    fondo negro; el scroll y el toque siguen igual.")
+print("  - Boton NITRO (NITRO: ON): la flama es la FLAMA REAL")
+print("    del juego (no la barrita naranja), con su cruz en la")
+print("    base y la N. Al arrastrar con 1 dedo, la flama queda")
+print("    a la DERECHA del dedo, visible sin taparla; la base")
+print("    (cruz) sigue al punto (dedoX + 220, dedoY).")
+print("  - GUARDAR escribe la posicion de la flama (verificar en")
+print("    carrera); al desactivar el NITRO, el arrastre vuelve")
+print("    a mover el auto. Pellizcar/arrastrar/GUARDAR/")
+print("    RESTAURAR/VOLVER siguen igual; la calibracion no cambio.")

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+COMMIT beta nitro 1.0 — respaldo con nombre de la build actual.
+Guarda la build tal como está (APK + decodificado + parches) para poder
+rescatarla si el siguiente movimiento sale mal.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hacer_commit_beta_nitro10.txt
+"""
+import os, sys, shutil, datetime
+
+PROYECTO = os.getcwd()
+APK = "Drag_racing_totalfix.apk"
+DEC = "dec_totalfix"
+DEST = os.path.join("respaldo", "beta-nitro-1.0")
+
+if not os.path.exists(APK):
+    print("ERROR: no está", APK, "en", PROYECTO); sys.exit(1)
+if not os.path.isdir(DEC):
+    print("ERROR: no está", DEC, "en", PROYECTO); sys.exit(1)
+if os.path.exists(DEST):
+    print("ERROR: ya existe", DEST, "(no lo pises, usa otro nombre)"); sys.exit(1)
+
+print("== Commit beta nitro 1.0 ==")
+os.makedirs(DEST)
+# 1) APK con nombre
+apk_dest = os.path.join(DEST, "Drag Racing Extended beta nitro 1.0.apk")
+shutil.copy2(APK, apk_dest)
+print("  OK [APK]", os.path.getsize(apk_dest), "B")
+# 2) decodificado completo (para reconstruir o sacar archivos)
+dec_dest = os.path.join(DEST, "dec_totalfix")
+shutil.copytree(DEC, dec_dest)
+print("  OK [dec_totalfix]")
+# 3) changelog de esta versión
+cambios = """beta nitro 1.0 — 2026-12-02
+================================
+Base: TotalFix (la estable, 112 autos). Continúa beta 2.0.
+
+Qué trae esta build (todo lo de beta 2.0 + lo nuevo):
+- MEJORAS INSTALABLES PARA GENERADOS (nuevo, en el tuner): sección MEJORAS
+  con 6 sliders (Motor, Turbo, Admisión, Nitro, Peso, Ruedas), niveles 0-6.
+  Al mover un slider se aplica en vivo y se guarda.
+- Guardado en dealer_gears.txt, línea: nombre#mejoras:u0,u1,u2,u3,u4,u5.
+- Mecanismo: Car.carUpgrades = int[6]; Car.applyUpgrades() recalcula la
+  potencia con Upgrade.getEffect(slot, nivel). Se pone con reflexión sobre
+  el campo privado carUpgrades (no hay setter público).
+- Nitro = slot 3, necesita nivel 2+ para que aparezca el botón
+  (hasNitro() = carUpgrades[3] > 1). Turbo = slot 1, igual (> 1).
+- El botón del nitro YA APARECE en el modo de prueba (Probar).
+  PENDIENTE: que las mejoras se apliquen también en la carrera real
+  (carrera rápida / CORRER): getSelectedCar ya aplica las mejoras al Car
+  vía applyToSettingFull, pero el camino de la carrera real todavía no las
+  lleva (por diagnosticar).
+- Nitro duración en ms (default 3000), slider en segundos. La carrera usa
+  CarSetting.getNitroTime() (RaceView lo copia al arrancar); el setting usa
+  setNitroTime (no setNitroDuration).
+
+Archivos clave modificados / nuevos:
+- java/src/com/mod/DealerGears.java (get/setUpgrades, applyUpgradesToCar,
+  #mejoras en el archivo, applyToSettingFull aplica mejoras)
+- smali_classes5/com/mod/DealerGears.smali (compilado de ese Java)
+- smali_classes5/com/mod/GenTuner.smali (sección MEJORAS + upgName)
+- smali_classes5/com/mod/GenTuner$1.smali (tags 100+slot = mejoras)
+- smali_classes5/com/mod/GenTuner$4.smali (Guardar guarda las mejoras)
+"""
+with open(os.path.join(DEST, "cambios.txt"), "w", encoding="utf-8") as f:
+    f.write(cambios)
+print("  OK [cambios.txt]")
+print("COMMIT beta nitro 1.0 LISTO en:", DEST)
+print("Para rescatarla: instala el APK de esa carpeta, o reconstruye desde su dec_totalfix.")

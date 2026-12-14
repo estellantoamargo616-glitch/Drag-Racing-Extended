@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ARREGLAR CURVA SILVER RACE A 380 HP (5 dic).
+El Silver Race se horneo con la curva del Evo X escalada a 38 (su
+maxY viejo) en vez de a 380 hp. Este script multiplica los Y de su
+curva por 380/maxY_actual (x10) EN EL MISMO cars.bin, sin cambiar
+nada mas: mismo m, mismo largo de registro, imagen y tamano intactos.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/arreglar_curva_silverrace.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+(El DealerGears ya quedo en BASE_COUNT 130 con 05_Silver_Race.)
+"""
+import struct, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+NUEVO = "05_Silver_Race"
+HP_OBJETIVO = 380
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+bak = CARSBIN + ".antes_arreglar_curva_silverrace"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+
+d = bytearray(open(CARSBIN, "rb").read())
+count = struct.unpack_from('<i', d, 8)[0]
+print(f"cars.bin: {len(d)} B, {count} autos")
+o = 12
+idx = None
+for i in range(count):
+    inicio = o
+    name, _ = utf(d, o)
+    fin = rec_end(d, o)
+    if name == NUEVO:
+        idx = i
+        rec_inicio, rec_fin = inicio, fin
+        break
+    o = fin
+if idx is None:
+    print(f"ERROR: {NUEVO} no esta en cars.bin"); sys.exit(1)
+print(f"{NUEVO} en el indice {idx} (offset {rec_inicio}-{rec_fin})")
+
+o = rec_inicio
+_, o = utf(d, o)
+_, o = utf(d, o)
+o += 40
+ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+mO = o
+m = struct.unpack_from('<i', d, o)[0]
+cO = mO + 4
+ys = [struct.unpack_from('<i', d, cO + 8 * i + 4)[0] for i in range(m)]
+maxY = max(ys, default=1)
+print(f"Curva actual: {m} puntos, maxY = {maxY}")
+if maxY == HP_OBJETIVO:
+    print("La curva ya pica en 380, no hay nada que arreglar.")
+    sys.exit(0)
+factor = HP_OBJETIVO / maxY
+print(f"Factor de correccion: {HP_OBJETIVO}/{maxY} = {factor:.4f}")
+for i in range(m):
+    y_nuevo = int(round(ys[i] * factor))
+    struct.pack_into('<i', d, cO + 8 * i + 4, y_nuevo)
+ys2 = [struct.unpack_from('<i', d, cO + 8 * i + 4)[0] for i in range(m)]
+print(f"Curva corregida: {m} puntos, maxY = {max(ys2)} (objetivo {HP_OBJETIVO})")
+open(CARSBIN, "wb").write(d)
+print(f"ARREGLO LISTO. cars.bin sigue con {count} autos ({len(d)} B). Solo cambio la curva Y del {NUEVO}; tamano e imagen intactos.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

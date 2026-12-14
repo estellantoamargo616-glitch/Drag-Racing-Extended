@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# fijar_precios_21.txt - fija el precio de los 4 autos que quedaron
+# en 0 (nivel 1) en el cars_extra.bin del telefono.
+#   Huayra_Spyder    -> 60000 (igual que Huayra_Ford)
+#   Huayra_Spyder_A  -> 60000 (igual que Huayra_Ford_A)
+#   GTB_S2           -> 24000 (igual que los demas Puma)
+#   GT_Cabrio        -> 24000 (igual que los demas Puma)
+# Solo cambia esos 4 ints (precio, ints[0]); no toca nada mas y el
+# largo del archivo no cambia. Respalda el bin antes a
+# trabajo/respaldo_precios_21/<fecha>/.
+# Requisito: el juego cerrado (si quedo en 2do plano, lo cierra con
+# force-stop, como el push).
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/fijar_precios_21.txt
+import datetime
+import os
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+TMP = "/tmp/fijar_precios_21"
+os.makedirs(TMP, exist_ok=True)
+
+PRECIOS = {
+    "Huayra_Spyder": 60000,
+    "Huayra_Spyder_A": 60000,
+    "GTB_S2": 24000,
+    "GT_Cabrio": 24000,
+}
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    """Devuelve (nombre, offset_del_precio, fin_del_registro)."""
+    name, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    precio_off = o
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 20
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return name, precio_off, o
+
+
+def parse_bin(data):
+    count = struct.unpack_from('<I', data, 0)[0]
+    recs = []
+    o = 4
+    for _ in range(count):
+        name, precio_off, o = parse_record(data, o)
+        recs.append((name, precio_off))
+    return count, recs
+
+
+def adb(*args):
+    p = subprocess.run(["adb"] + list(args), capture_output=True,
+                       text=True, timeout=180)
+    return p.stdout.strip(), p.stderr.strip(), p.returncode
+
+
+def fail(msg):
+    print(f"ERROR: {msg}")
+    print("No se toco el telefono.")
+    sys.exit(1)
+
+
+print("== Fijar precios (4 autos en 0) ==")
+for name, precio in PRECIOS.items():
+    print(f"  {name}: 0 -> {precio}")
+
+# 1) adb + juego cerrado
+out, err, rc = adb("shell", "echo", "OK")
+if rc != 0 or out != "OK":
+    fail(f"adb no responde: {err}")
+out, _, _ = adb("shell", "pidof", "com.creativemobile.DragRacing")
+if out.strip():
+    print(f"La app seguia en segundo plano (pid {out.strip()}), "
+          f"la cierro por completo...")
+    _, err2, rc2 = adb("shell", "am", "force-stop",
+                       "com.creativemobile.DragRacing")
+    if rc2 != 0:
+        fail(f"no se pudo cerrar la app: {err2}")
+    out, _, _ = adb("shell", "pidof", "com.creativemobile.DragRacing")
+    if out.strip():
+        fail("la app sigue corriendo despues de cerrarla.")
+    print("App cerrada.")
+print("ADB OK, juego cerrado.")
+
+# 2) bajar el bin del telefono y respaldarlo
+local = os.path.join(TMP, "cars_extra.bin")
+out, err, rc = adb("pull", "/sdcard/addcars/cars_extra.bin", local)
+if rc != 0 or not os.path.exists(local):
+    fail(f"no se pudo bajar cars_extra.bin: {err}")
+orig = open(local, 'rb').read()
+fecha = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+respaldo = os.path.join(ROOT, "trabajo", "respaldo_precios_21", fecha)
+os.makedirs(respaldo, exist_ok=True)
+open(os.path.join(respaldo, "cars_extra.bin"), 'wb').write(orig)
+print(f"Respaldo OK: {respaldo}/cars_extra.bin "
+      f"({len(orig)} B)")
+count, recs = parse_bin(orig)
+print(f"Bin del telefono: {count} creados")
+por_nombre = {name: off for name, off in recs}
+for name in PRECIOS:
+    if name not in por_nombre:
+        fail(f"{name} no esta en el cars_extra.bin del telefono")
+    viejo = struct.unpack_from('<i', orig, por_nombre[name])[0]
+    print(f"  {name}: precio actual {viejo}")
+    if viejo != 0:
+        print(f"  aviso: {name} ya no esta en 0, se le pone "
+              f"{PRECIOS[name]} de todos modos")
+
+# 3) parchear solo los 4 precios
+nuevo = bytearray(orig)
+for name, precio in PRECIOS.items():
+    struct.pack_into('<i', nuevo, por_nombre[name], precio)
+nuevo = bytes(nuevo)
+if len(nuevo) != len(orig):
+    fail("el bin cambio de largo (no deberia pasar)")
+
+# 4) verificar: re-parsear y que SOLO hayan cambiado esos 4 ints
+count2, recs2 = parse_bin(nuevo)
+if count2 != count:
+    fail("el conteo cambio al parchear")
+for name, precio in PRECIOS.items():
+    off = dict(recs2)[name]
+    if struct.unpack_from('<i', nuevo, off)[0] != precio:
+        fail(f"{name} no quedo en {precio}")
+diffs = [i for i in range(len(orig)) if orig[i] != nuevo[i]]
+esperados = []
+for name in PRECIOS:
+    off = por_nombre[name]
+    esperados += list(range(off, off + 4))
+# OJO: no tienen que cambiar los 4 bytes de cada precio; si el viejo
+# era 0 y el nuevo es 60000 (0xEA60), solo cambian los 2 bajos.
+# Lo que importa es que NINGUN byte fuera de los 4 precios cambie.
+if not set(diffs) <= set(esperados):
+    fail(f"cambiaron bytes fuera de los 4 precios: {diffs}")
+if not diffs:
+    print("Aviso: ningun byte cambio (los precios ya estaban puestos).")
+print("Verificacion OK: solo cambiaron los 4 precios, nada mas.")
+open(os.path.join(respaldo, "cars_extra.nuevo.bin"), 'wb').write(nuevo)
+
+# 5) subir y verificar
+out, err, rc = adb("push", os.path.join(respaldo,
+                                        "cars_extra.nuevo.bin"),
+                   "/sdcard/addcars/cars_extra.bin")
+if rc != 0:
+    fail(f"no se pudo subir el bin: {err}")
+verif = os.path.join(TMP, "cars_extra_verif.bin")
+out, err, rc = adb("pull", "/sdcard/addcars/cars_extra.bin", verif)
+if rc != 0 or not os.path.exists(verif):
+    fail(f"no se pudo bajar el bin para verificar: {err}")
+if open(verif, 'rb').read() != nuevo:
+    fail("el bin del telefono NO coincide con el parcheado")
+print("Verificacion OK: el bin del telefono es identico al parcheado.")
+print()
+print("LISTO. Precios fijados:")
+for name, precio in PRECIOS.items():
+    print(f"  {name}: {precio}")
+print("Abre el juego y revisa el concesionario: los 2 Spyder, el")
+print("GTB S2 y el GT Cabrio ya deben mostrar su precio y su nivel,")
+print("y ya se pueden comprar para la prueba.")

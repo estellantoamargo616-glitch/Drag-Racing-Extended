@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+COMMIT beta fix 5.1 — respaldo con nombre de la build actual.
+Guarda la build tal como está (APK + decodificado + parches) para poder
+rescatarla si el siguiente movimiento sale mal.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hacer_commit_beta51fix.txt
+"""
+import os, sys, shutil
+
+PROYECTO = os.getcwd()
+APK = "Drag_racing_totalfix.apk"
+DEC = "dec_totalfix"
+DEST = os.path.join("respaldo", "beta-fix-5.1")
+
+if not os.path.exists(APK):
+    print("ERROR: no está", APK, "en", PROYECTO); sys.exit(1)
+if not os.path.isdir(DEC):
+    print("ERROR: no está", DEC, "en", PROYECTO); sys.exit(1)
+if os.path.exists(DEST):
+    print("ERROR: ya existe", DEST, "(no lo pises, usa otro nombre)"); sys.exit(1)
+
+print("== Commit beta fix 5.1 ==")
+os.makedirs(DEST)
+# 1) APK con nombre
+apk_dest = os.path.join(DEST, "Drag Racing Extended beta fix 5.1.apk")
+shutil.copy2(APK, apk_dest)
+print("  OK [APK]", os.path.getsize(apk_dest), "B")
+# 2) decodificado completo (para reconstruir o sacar archivos)
+dec_dest = os.path.join(DEST, "dec_totalfix")
+shutil.copytree(DEC, dec_dest)
+print("  OK [dec_totalfix]")
+# 3) changelog de esta versión
+cambios = """beta fix 5.1 — 2026-12-03
+================================
+Base: beta 5.1. Continúa beta 5.1.
+
+Qué trae esta build (todo lo de beta 5.1 + lo nuevo):
+- SELECTOR MANUAL DE PLANTILLA (TemplatePicker, nuevo): la plantilla
+  era automatica por peso y potencia (pickTemplate) y no habia forma
+  de forzar una en especifico. Ahora el formulario trae un boton
+  "Elegir plantilla... (actual: automatica)" justo despues del
+  selector de tamano; al picarlo lista TODOS los autos de cars.bin
+  mas "Automatica" arriba. Si se elige uno (ej. el Koenigsegg Agera),
+  pickTemplate y pickCamionTemplate lo devuelven directo sin buscar
+  por peso/potencia. Confirmado en juego: el boton sale, la lista
+  abre y deja elegir el Agera. El Jesko con plantilla Agera no salio
+  como Melissa queria (no desorbitado, solo no el tamano esperado);
+  va a probar con pixelitos sobrantes. El boton NO actualiza su texto
+  al elegir (dice siempre "actual: automatica"); el toast si confirma
+  la plantilla elegida.
+  Archivos: smali_classes5/com/mod/TemplatePicker*.smali (3: el
+  principal + $1 OnClickListener del boton + $2 listener del dialogo);
+  parche en CarForm.smali (pickTemplate/pickCamionTemplate revisan
+  manualTemplate al inicio; buildSizeSelector llama a
+  TemplatePicker.addButton(p1, p0) tras el sizeSpinner).
+  LECCIONES: el instalador DEBE copiar las clases internas anonimas
+  ($1, $2) o el juego tira NoClassDefFoundError: TemplatePicker$1 al
+  abrir el formulario; el cars.bin base vive en assets como
+  "cars.bin" (NO graphics/cars/cars.bin); el Rec real trae el nombre
+  ya como String en el campo 'name' (NO hay nameO).
+- PARCHE SIGUIENTE EN TOTALFIX (StarterPackManager.setNotification):
+  la falla vieja reaparecio — a veces se queda pegado en el boton
+  SIGUIENTE al terminar la carrera. Logcat 3 dic 14:33 lo atrapo:
+  onRaceFinished -> onRaceLost -> activateSPOffer -> setNotification
+  (linea 260) -> IllegalArgumentException: Targeting S+ (31+)
+  requires FLAG_IMMUTABLE. Pasa solo cuando se PIERDE la carrera y
+  se activa la oferta del starter pack, por eso es "a veces". El
+  parche (const/high16 v5 0x8000000 -> 0xa000000) se habia aplicado
+  en ext10 el 1 dic pero NUNCA en TotalFix; en dec_totalfix habia
+  DOS 0x8000000 sin parchear (linea 522 v2 y linea 629 v5, el del
+  SIGUIENTE es el v5 de la 629). CONFIRMADO EN JUEGO 3 dic 14:40:
+  el SIGUIENTE ya pasa bien tras perder carreras.
+  Archivo: smali_classes2/.../starterpack/StarterPackManager.smali.
+
+PENDIENTES CONOCIDOS (no arreglados en esta build):
+- Rayas: la imagen se parte a rayas cuando el tamano no es el
+  correcto (Mastretta y VUHL exigen Elise o se parten a rayas; el
+  Golf MK1 puede ser Elise o Clio sin problema). En el tamano
+  correcto no afecta crear los autos. Fallo chiquito, no se toca el
+  guardado/tamano para no romper la beta 5.0.
+- Disc A/B por rueda (idea de Melissa): crearle su Disc A y Disc B juntos
+  a CADA rueda (trasera A/B y delantera A/B), 4 imágenes, porque hoy el
+  juego toma el Disc A de una rueda y el Disc B de otra para el efecto
+  de movimiento y el rin trasero se copia en el delantero en estático.
+  Nunca se implemento.
+- BUG CONCESIONARIO CORRER: solo con ORIGINALES, solo desde el
+  concesionario (desde el garage NO pasa); varía mucho (Clio -> Bugatti,
+  Skyline -> Ford RS200). Teoría: encontrar cómo arrancar los originales
+  desde su ruta, sin romper el sistema de generados.
+- El registro (w2y/d2y del CarBuilder) todavia pone la misma altura a
+  las dos ruedas con frontWheelY; falta el parche smali al CarBuilder.
+- El Jesko Absolut con plantilla Agera no quedo del tamano esperado;
+  Melissa lo ajustara con pixelitos sobrantes (la llave de oro).
+"""
+with open(os.path.join(DEST, "cambios.txt"), "w", encoding="utf-8") as f:
+    f.write(cambios)
+print("  OK [cambios.txt]")
+print("COMMIT beta fix 5.1 LISTO en:", DEST)
+print("Para rescatarla: instala el APK de esa carpeta, o reconstruye desde su dec_totalfix.")

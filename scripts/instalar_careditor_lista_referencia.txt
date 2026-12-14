@@ -1,0 +1,1226 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LISTA DESLIZABLE DE REFERENCIA + AGRANDAR VISUAL + MOVER NITRO
+(6 dic, "el paso mas grande" del editor post-creacion).
+Base: beta 7.3 fix + simplificacion + Fase 1 v2.2 + Fase 2 +
+Fase 3 + escala garage (revertida) + fantasma + superponer +
+Fase 4 (marca careditor_fase4) + revert escala inicial (marca
+careditor_escala_inicial: AVAIL 0.28, LINEA_Y 368/480) + escala
+comun (marca careditor_escala_comun: la referencia se dibuja
+con la escala del creado, sComun/sFija).
+
+RESTRICCION DURA (Melissa): NO alterar la calibracion que ya
+funciona. La calibracion es RELATIVA: los dos autos usan la
+misma escala px-por-px de lienzo (sComun/s0); al igualar bbox
+con bbox en el editor, en el juego quedan del mismo tamano.
+Todo cambio de tamano visual se aplica IGUAL a los dos autos.
+
+A. AGRANDAR VISUAL (los autos se veian demasiado chiquitos,
+sobra espacio). AVAIL_FRAC 0.28 -> 0.50 (1.79x). SOLO visual:
+los dos autos suben por el MISMO factor (la escala comun), asi
+que el tamano RELATIVO no cambia (ratio ref/creado 0.7625 para
+Tsuru/Impreza, como antes) y lo que se GUARDA no cambia (el
+lienzo, el fx y el nitro se escriben con editS/editTx/editTy,
+no con AVAIL). Geometria (pantalla 2400x1080, la lista ocupa
+la derecha y la vista queda en ~72% del ancho; la fila mide
+~940 px de alto): el fondo es 5:3, fr.width() ~1567 px. El
+lienzo del creado abarca 0.56 +/- 0.25 = 0.31..0.81 del fondo
+y su bbox 0.35..0.77 (Tsuru 342/400); la referencia queda a
+0.50 x (305/400) = 0.381 del fondo. Nada se sale del fondo ni
+tapa la lista (que esta FUERA de la vista, a la derecha, con
+~378 px de hueco). En pantalla el bbox del Tsuru pasa de
+~431 px a ~670 px. CENTRO_CREADO_FRAC y CENTRO_REF_FRAC se
+quedan en 0.56 (la posicion del garage, relativa al fondo): el
+creado sigue arrancando SUPERPUESTO al fantasma. LINEA_Y
+(368/480) y el fondo garage.jpg NO se tocan.
+
+B. LISTA DESLIZABLE DE REFERENCIA (el cuadro verde de la
+captura). El dialogo pasa a ser vertical: arriba la fila con
+la vista (72%) y la lista (28%); abajo la barra de botones.
+La lista trae el nombre de CADA auto del juego (los 110
+originales de cars.bin, leidos con el mismo recorrido de
+CarBuilder que TemplatePicker.loadNames: conteo en offset 8,
+registros desde 12; assets "cars.bin" con fallback a
+/sdcard/addcars/cars.bin). Al tocar un nombre, ese auto pasa
+a ser la REFERENCIA (cambiarReferencia: carga su _Detail.png
+de graphics/cars/<nombre>_Detail.png, mide su lienzo y su
+bbox por escaneo de alfa, actualiza Datos y redibuja). Como
+los lienzos son de diferentes tamanos, las bbox salen de
+diferentes tamanos: eso es CORRECTO y es lo que se quiere
+(comparar lienzo vs lienzo con la escala comun, asi la
+comparacion es honesta). El Impreza P1 queda como referencia
+inicial (por defecto, y la lista arranca desplazada hasta el).
+La lista es otra vista (ListView): sus toques no interfieren
+con el pellizco/arrastre del auto.
+
+C. BOTON MOVER NITRO. Un boton "NITRO" en la barra. Es un
+MODO: activado, arrastrar con 1 dedo mueve la FLAMA del nitro
+(no el auto); desactivado, el arrastre vuelve a mover el auto.
+Usa la misma flama y cruz que ya dibuja el editor (rectangulo
+naranja 67x22 + cruz en su base, ancla de carrera: la base de
+la flama = (nitroX+66.35, nitroY+5.5)). Al arrastrar, la base
+sigue al dedo, como el NitroView del generador (al tocar, la
+base cae en el punto): nitroX/nitroY en coordenadas del lienzo
+ORIGINAL (las del registro), enteros, clamp del generador
+(-400..400 / -100..300). El pellizco (2 dedos) sigue escalando
+el auto en los dos modos, y al escalar/mover el auto el nitro
+sigue moviendose con el cuerpo (se dibuja con la edicion).
+Al GUARDAR, la posicion movida se escribe en el registro (la
+Fase 4 ya escribia el nitro; ahora manda la de la vista si se
+movio, y la de disco si no). El modo se indica en el boton
+("NITRO: ON") y en el pie de la vista ("NITRO x,y").
+RESTAURAR vuelve el nitro a su sitio y apaga el modo.
+
+NO se tocan: la logica de GUARDAR (salvo la fuente del nitro
+y el "Sin cambios"), el ancla del nitro (-0.65/-5.5),
+BrandListView, CarForm, CarCreator, CarBuilder, SizeCompare,
+WheelPicker/NitroView, DealerGears, ImageProc, CarImages,
+cars.bin, precios, curvas, guardado, logos ni sonidos. No se
+borra, vende ni recrea ningun auto.
+
+Las clases internas pasan de 8 a 10 (CarEditor, $1-$7,
+$Datos, CarEditorView): $6 = boton NITRO, $7 = toque de la
+lista. El orden se conserva a proposito (GUARDAR $3,
+RESTAURAR $4, VOLVER $5): el listener de la lista se pone
+DESPUES de los botones en el codigo.
+
+Idempotente: si ya esta aplicado, lo dice y no hace nada (no
+recompila ni reinstala). Si las anclas no cuadran, aborta
+limpio sin cambiar nada. Respaldos .antes_lista_referencia
+(no se sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_careditor_lista_referencia.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego:
+  - EDITAR AUTO -> lista de creados -> elegir Tsuru_GSR_2000.
+  - Los dos autos se ven MAS GRANDES (~1.8x) y a la derecha
+    hay una lista deslizable con los 110 autos; el Tsuru
+    arranca superpuesto al fantasma como antes (centro 0.56).
+  - Tocar otro nombre (p. ej. Golf_GTI): la referencia cambia
+    (su cuadro y su nombre arriba), con su propio lienzo/bbox;
+    el creado NO cambia.
+  - Boton NITRO: al activarlo ("NITRO: ON") arrastrar con 1
+    dedo mueve la FLAMA (el auto no se mueve); al desactivarlo
+    el arrastre vuelve a mover el auto. GUARDAR escribe la
+    posicion nueva del nitro (y el tamano, si se edito).
+  - Pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER siguen igual;
+    al igualar bbox con bbox y GUARDAR, en el juego queda del
+    mismo tamano que la referencia (la calibracion no cambio).
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_lista_referencia"
+BAK = ".antes_lista_referencia"
+
+# Base esperada: Fase 4 + revert escala inicial + escala comun
+# (AVAIL 0.28, LINEA_Y 368/480, sComun/sFija en la vista).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.28f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 10 clases (antes 8): $6 = boton NITRO, $7 = lista.
+ESPERADAS_10 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali",
+    "CarEditor$Datos.smali", "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  AVISO: no se hallo el texto de %s; el codigo si "
+              "se cambia" % que)
+        return texto
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    return texto.replace(viejo, nuevo)
+
+# ============================================ CarEditorView.java
+# (A) AVAIL 0.28 -> 0.50 (solo visual, mismo factor para los dos).
+VIEJO_AVAIL = """    // Ancho comun de referencia para la escala (fraccion del ancho
+    // del fondo en pantalla). Cada auto: escala = AVAIL / lienzoW.
+    // REVERT ESCALA INICIAL (6 dic): el ajuste a tamano garage
+    // (AVAIL 0.37, medido de la escena 3D: Impreza 662/1800 =
+    // 0.368) dejo la referencia MUY GRANDE en el juego; al igualar
+    // el Tsuru al Impreza en el editor, el Tsuru salio gigantesco.
+    // Las bbox iniciales (AVAIL 0.28) son la medida real: el fondo
+    // garage.jpg es una toma mas abierta que la escena 3D, asi que
+    // el auto debe verse mas chico en el. Los dos autos escalan
+    // juntos: el tamano RELATIVO no cambia.
+    static final float AVAIL_FRAC = 0.28f;"""
+NUEVO_AVAIL = """    // Ancho comun de referencia para la escala (fraccion del ancho
+    // del fondo en pantalla). Cada auto: escala = AVAIL / lienzoW.
+    // AGRANDAR VISUAL (6 dic): 0.28 -> 0.50 (1.79x). Los autos se
+    // veian demasiado chiquitos y sobraba espacio. Es SOLO
+    // VISUAL: los dos autos suben por el MISMO factor (la escala
+    // comun sComun/s0), asi que el tamano RELATIVO no cambia y la
+    // calibracion sigue intacta (al igualar bbox con bbox en el
+    // editor, en el juego quedan del mismo tamano). Geometria
+    // (la lista ocupa la derecha, la vista es ~72% del ancho):
+    // el lienzo del creado abarca 0.56 +/- 0.25 = 0.31..0.81 del
+    // fondo y su bbox 0.35..0.77 (Tsuru 342/400); la referencia
+    // queda a 0.50 x (305/400) = 0.381 del fondo. Nada se sale ni
+    // tapa la lista (que esta FUERA de la vista, a la derecha).
+    // El 0.28 era la medida real para el fondo garage.jpg (una
+    // toma mas abierta que la escena 3D); el 0.50 solo lo
+    // agranda en pantalla, no cambia lo que se guarda.
+    static final float AVAIL_FRAC = 0.50f;"""
+
+# (C) Campos del modo nitro (tras el rect del bbox editado).
+VIEJO_CAMPOS = """    // Rectangulo en pantalla del bbox EDITADO (para el hit-test).
+    float carL, carT, carR, carB;"""
+NUEVO_CAMPOS = """    // Rectangulo en pantalla del bbox EDITADO (para el hit-test).
+    float carL, carT, carR, carB;
+
+    // MODO NITRO (lista de referencia, 6 dic): si esta activo, el
+    // arrastre de 1 dedo mueve la FLAMA del nitro (no el auto).
+    // La flama es la misma del generador (rectangulo 67x22 + cruz
+    // en su base, ancla de carrera). nitroX/nitroY son la posicion
+    // en coordenadas del LIENZO ORIGINAL (las del registro); al
+    // escalar/mover el auto la flama se mueve con el cuerpo (se
+    // dibuja con la edicion, como antes). nitroMovido = el usuario
+    // movio la flama en este modo (para que GUARDAR la escriba).
+    boolean modoNitro = false;
+    int nitroX, nitroY;
+    boolean nitroMovido = false;"""
+
+# (C) Constructor: inicializar el nitro desde Datos.
+VIEJO_CTOR = """    public CarEditorView(Context ctx, CarEditor.Datos datos) {
+        super(ctx);
+        d = datos;
+        dens = ctx.getResources().getDisplayMetrics().density;"""
+NUEVO_CTOR = """    public CarEditorView(Context ctx, CarEditor.Datos datos) {
+        super(ctx);
+        d = datos;
+        nitroX = datos.nitroX;
+        nitroY = datos.nitroY;
+        dens = ctx.getResources().getDisplayMetrics().density;"""
+
+# (C) Metodos del modo nitro (tras getDatos()).
+VIEJO_GETDATOS = """    CarEditor.Datos getDatos() { return d; }"""
+NUEVO_GETDATOS = """    CarEditor.Datos getDatos() { return d; }
+
+    // MODO NITRO: getters/setters para CarEditor (el boton NITRO)
+    // y para GUARDAR (la posicion movida).
+    void setModoNitro(boolean b) { modoNitro = b; invalidate(); }
+    boolean isModoNitro() { return modoNitro; }
+    int getNitroX() { return nitroX; }
+    int getNitroY() { return nitroY; }
+    boolean isNitroMovido() { return nitroMovido; }
+    static int clampInt(int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    // Mueve la flama: la BASE sigue al dedo (como el NitroView del
+    // generador: al tocar, la base cae en el punto). La base es
+    // (nitroX + 66.35, nitroY + 5.5) en coordenadas del lienzo
+    // ORIGINAL (antes de la edicion): aLienzoX/aLienzoY invierten
+    // la transformacion completa, asi que la flama queda donde el
+    // dedo la puso aunque el auto este escalado/movido. Enteros,
+    // con el clamp del generador (-400..400 / -100..300).
+    void moverNitroA(float sx, float sy) {
+        if (!d.hasNitro) return;
+        nitroX = clampInt(Math.round(aLienzoX(sx) - FLAMA_BASE_X),
+                -400, 400);
+        nitroY = clampInt(Math.round(aLienzoY(sy) - FLAMA_BASE_Y),
+                -100, 300);
+        nitroMovido = true;
+        invalidate();
+    }"""
+
+# (C) RESTAURAR: vuelve tambien el nitro y apaga el modo.
+VIEJO_RESTAURAR = """    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        invalidate();
+    }"""
+NUEVO_RESTAURAR = """    void restaurar() {
+        editS = 1f; editTx = 0f; editTy = 0f;
+        pinchD = 0f; dragging = false;
+        nitroX = d.nitroX; nitroY = d.nitroY;
+        nitroMovido = false; modoNitro = false;
+        invalidate();
+    }"""
+
+# (C) onTouchEvent: 1 dedo en modo nitro mueve la flama.
+VIEJO_TOUCH = """            case MotionEvent.ACTION_DOWN:
+                lastX = x; lastY = y;
+                dragging = dentroBbox(x, y);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (dragging) {
+                    // Desplazamiento de pantalla -> lienzo.
+                    editTx += (x - lastX) / baseS;
+                    editTy += (y - lastY) / baseS;
+                    clampTxTy();
+                    lastX = x; lastY = y;
+                    invalidate();
+                }
+                return true;"""
+NUEVO_TOUCH = """            case MotionEvent.ACTION_DOWN:
+                lastX = x; lastY = y;
+                if (modoNitro) {
+                    // MODO NITRO: la base de la flama sigue al
+                    // dedo (como el NitroView del generador). El
+                    // auto NO se mueve. El pellizco (2 dedos)
+                    // sigue escalando el auto en los dos modos.
+                    moverNitroA(x, y);
+                    dragging = false;
+                } else {
+                    dragging = dentroBbox(x, y);
+                }
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (modoNitro) {
+                    moverNitroA(x, y);
+                } else if (dragging) {
+                    // Desplazamiento de pantalla -> lienzo.
+                    editTx += (x - lastX) / baseS;
+                    editTy += (y - lastY) / baseS;
+                    clampTxTy();
+                    lastX = x; lastY = y;
+                    invalidate();
+                }
+                return true;"""
+
+# (B) Etiqueta de la referencia: el nombre actual, no fijo.
+VIEJO_LABEL = """            c.drawText("Referencia: Impreza P1",
+                    fr.left + CENTRO_REF_FRAC * fr.width()
+                            - fr.width() * 0.10f,
+                    fr.top + txt + 8f, paintTxt);"""
+NUEVO_LABEL = """            c.drawText("Referencia: "
+                            + (d.refName != null ? d.refName : "?"),
+                    fr.left + CENTRO_REF_FRAC * fr.width()
+                            - fr.width() * 0.10f,
+                    fr.top + txt + 8f, paintTxt);"""
+
+# (C) La flama se dibuja con nitroX/nitroY (movibles), no con
+# d.nitroX/d.nitroY (los del registro al abrir).
+VIEJO_FLAMA = """            if (d.hasNitro) {
+                float fx = eLeft + (d.nitroX - FLAMA_L) * es;
+                float fy = eTop + (d.nitroY - FLAMA_T) * es;
+                float fw = Math.max(FLAMA_W * es, 8f);
+                float fh = Math.max(FLAMA_H * es, 6f);
+                c.drawRect(fx, fy, fx + fw, fy + fh, paintNaranja);
+                cruz(c,
+                        eLeft + (d.nitroX + FLAMA_BASE_X) * es,
+                        eTop + (d.nitroY + FLAMA_BASE_Y) * es,
+                        Color.rgb(255, 140, 0), 8f);"""
+NUEVO_FLAMA = """            if (d.hasNitro) {
+                // La flama usa nitroX/nitroY (movibles en modo
+                // NITRO), no d.nitroX/d.nitroY: al moverla en el
+                // editor, se dibuja donde se puso.
+                float fx = eLeft + (nitroX - FLAMA_L) * es;
+                float fy = eTop + (nitroY - FLAMA_T) * es;
+                float fw = Math.max(FLAMA_W * es, 8f);
+                float fh = Math.max(FLAMA_H * es, 6f);
+                c.drawRect(fx, fy, fx + fw, fy + fh, paintNaranja);
+                cruz(c,
+                        eLeft + (nitroX + FLAMA_BASE_X) * es,
+                        eTop + (nitroY + FLAMA_BASE_Y) * es,
+                        Color.rgb(255, 140, 0), 8f);"""
+
+# (C) Pie vivo: en modo nitro muestra la posicion de la flama.
+VIEJO_VIVO = """        String vivo = "x" + fmt2(editS)
+                + "   dx " + sgn(Math.round(editTx))
+                + " dy " + sgn(Math.round(editTy)) + " px"
+                + (d.hasFx ? "   ruedas " + fmt1(ruedas) + " px" : "")
+                + "   bbox "
+                + Math.round((d.bboxR - d.bboxL) * editS) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS);"""
+NUEVO_VIVO = """        String vivo = "x" + fmt2(editS)
+                + "   dx " + sgn(Math.round(editTx))
+                + " dy " + sgn(Math.round(editTy)) + " px"
+                + (d.hasFx ? "   ruedas " + fmt1(ruedas) + " px" : "")
+                + "   bbox "
+                + Math.round((d.bboxR - d.bboxL) * editS) + "x"
+                + Math.round((d.bboxB - d.bboxT) * editS)
+                + (modoNitro ? "   NITRO " + nitroX + "," + nitroY
+                        : "");"""
+
+# Javadoc de la vista (mejor esfuerzo: si no cuadra se avisa).
+VIEJO_JAVADOC_VIEW = """ * Java 8, sin lambdas. Sin clases internas.
+ */"""
+NUEVO_JAVADOC_VIEW = """ * LISTA DE REFERENCIA + AGRANDAR + MOVER NITRO (6 dic):
+ * AVAIL 0.28 -> 0.50 (SOLO visual, los dos autos por el mismo
+ * factor: la calibracion relativa no cambia). La referencia se
+ * elige de una lista deslizable (CarEditor) y se dibuja con la
+ * escala comun sComun. MODO NITRO: con 1 dedo se mueve la flama
+ * (su base sigue al dedo, como el NitroView del generador); el
+ * pellizco sigue escalando el auto. GUARDAR escribe la posicion
+ * movida (ver CarEditor.guardar).
+ *
+ * Java 8, sin lambdas. Sin clases internas.
+ */"""
+
+
+# Pares (viejo, nuevo, descripcion) de la vista, a nivel de
+# modulo: los usan aplicar_vista() y el pre-vuelo.
+PARES_VISTA = ((VIEJO_AVAIL, NUEVO_AVAIL, "AVAIL"),
+               (VIEJO_CAMPOS, NUEVO_CAMPOS, "campos nitro"),
+               (VIEJO_CTOR, NUEVO_CTOR, "constructor nitro"),
+               (VIEJO_GETDATOS, NUEVO_GETDATOS, "metodos nitro"),
+               (VIEJO_RESTAURAR, NUEVO_RESTAURAR, "restaurar nitro"),
+               (VIEJO_TOUCH, NUEVO_TOUCH, "toque nitro"),
+               (VIEJO_LABEL, NUEVO_LABEL, "etiqueta referencia"),
+               (VIEJO_FLAMA, NUEVO_FLAMA, "flama nitro"),
+               (VIEJO_VIVO, NUEVO_VIVO, "pie nitro"))
+
+
+def aplicar_vista():
+    """Aplica los cambios en trabajo/CarEditorView.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Lista + agrandar + nitro en trabajo/CarEditorView.java ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    src = read(JAVA_VIEW)
+    # Idempotencia PRIMERO (antes que la sanidad de base): si ya
+    # esta aplicado, AVAIL ya es 0.50f y la sanidad de base (que
+    # espera 0.28f) fallaria; una segunda corrida debe salir
+    # limpia diciendo que ya esta aplicado.
+    if "AVAIL_FRAC = 0.50f" in src and "moverNitroA" in src:
+        print("  AVAIL 0.50f y moverNitroA ya estan:")
+        print("  la lista + agrandar + nitro YA esta aplicada.")
+        print("  (no se hace nada)")
+        return False
+    # Sanidad: base Fase 4 + revert + escala comun. El chequeo de
+    # sComun usa la declaracion EXACTA ("float sComun = 0f;"), no
+    # el prefijo "float sComun" (que coincidiria con sComunX).
+    for need in ("CENTRO_CREADO_FRAC = 0.56f",
+                 "FANTASMA_ALPHA = 128",
+                 "restaurar()", "getDatos()", "getEditS()",
+                 "float sComun = 0f;", "float sFija"):
+        if need not in src:
+            fail("CarEditorView.java no trae %s (no es el de la "
+                 "Fase 4 + escala comun?)" % need)
+    if ESPERADO_AVAIL not in src or ESPERADO_LINEA not in src:
+        fail("CarEditorView.java no trae AVAIL 0.28f y LINEA_Y "
+             "368f/480f (no es el post-revert + escala comun?). "
+             "Primero corre instalar_careditor_escala_comun.txt")
+    pares = PARES_VISTA
+    for viejo, nuevo, que in pares:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla vista %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de vista %s ya esta (parche a "
+                 "medias? restaura desde .antes_lista_referencia)"
+                 % que)
+    for viejo, nuevo, que in pares:
+        src = src.replace(viejo, nuevo)
+    src = _reemplazar(src, VIEJO_JAVADOC_VIEW, NUEVO_JAVADOC_VIEW,
+                      False, "javadoc vista")
+    for viejo, nuevo, que in pares:
+        if nuevo not in src:
+            fail("verificacion vista: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        # Si el nuevo CONTIENE al viejo (insercion pura), el viejo
+        # debe aparecer exactamente 1 vez (dentro del nuevo); si
+        # no lo contiene, debe haber desaparecido (0 veces).
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion vista: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion vista: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    if ESPERADO_LINEA not in src:
+        fail("verificacion vista: LINEA_Y 368f/480f se perdio "
+             "(error interno: no debia tocarse)")
+    if "CENTRO_CREADO_FRAC = 0.56f" not in src:
+        fail("verificacion vista: CENTRO_CREADO_FRAC cambio "
+             "(error interno)")
+    if "AVAIL_FRAC = 0.28f" in src:
+        fail("verificacion vista: AVAIL 0.28f sigue (error interno)")
+    backup(JAVA_VIEW, BAK)
+    write(JAVA_VIEW, src)
+    print("  OK [AVAIL 0.28f -> 0.50f]")
+    print("  OK [modo nitro: campos, metodos, toque, flama, pie]")
+    print("  OK [etiqueta de referencia con refName]")
+    print("  (trabajo/CarEditorView.java actualizado; respaldo %s)"
+          % (JAVA_VIEW + BAK))
+    return True
+
+# ============================================ CarEditor.java
+# Imports nuevos (Color, AdapterView, ArrayAdapter, ListView;
+# FrameLayout ya no se usa: el dialogo es un LinearLayout).
+VIEJO_IMP1 = """import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;"""
+NUEVO_IMP1 = """import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;"""
+
+VIEJO_IMP2 = """import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.Toast;"""
+NUEVO_IMP2 = """import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.Toast;"""
+
+# Javadoc de la clase (mejor esfuerzo).
+VIEJO_JAVADOC_ED = """ * GUARDAR sin editar no escribe nada ("Sin cambios").
+ *
+"""
+NUEVO_JAVADOC_ED = """ * GUARDAR sin editar no escribe nada ("Sin cambios").
+ *
+ * LISTA DE REFERENCIA + AGRANDAR + MOVER NITRO (6 dic): el dialogo
+ * es vertical (fila con la vista 72% + lista deslizable 28% con
+ * los 110 originales de cars.bin; abajo GUARDAR/RESTAURAR/NITRO/
+ * VOLVER). Al tocar un nombre, ese auto pasa a ser la referencia
+ * (cambiarReferencia: su _Detail.png de los assets, su lienzo y
+ * su bbox; las bbox salen de diferentes tamanos porque los
+ * lienzos son diferentes, y eso es lo que se quiere: comparar
+ * lienzo vs lienzo con la escala comun). AVAIL 0.28 -> 0.50 (SOLO
+ * visual, los dos autos por el mismo factor). MODO NITRO: con 1
+ * dedo se mueve la flama (su base sigue al dedo, como el
+ * NitroView del generador, ancla de carrera); GUARDAR escribe la
+ * posicion movida (la de la vista, en coordenadas del registro).
+ *
+"""
+
+# (B) Datos.refName: nombre de la referencia actual.
+VIEJO_REFNAME = """        Bitmap ref;         // Impreza P1 (assets del APK)"""
+NUEVO_REFNAME = """        Bitmap ref;         // Impreza P1 (assets del APK)
+        String refName;     // nombre de la referencia actual"""
+
+# (B) cargar(): la referencia inicial es el Impreza P1.
+VIEJO_CARGAR_REF = """            if (d.ref != null) {
+                d.hasRef = true;
+                d.refCanvasW = d.ref.getWidth();"""
+NUEVO_CARGAR_REF = """            if (d.ref != null) {
+                d.hasRef = true;
+                d.refName = "Impreza P1";
+                d.refCanvasW = d.ref.getWidth();"""
+
+# (B) Layout del dialogo: vertical (fila vista 72% + lista 28%).
+VIEJO_LAYOUT = """        final Dialog dlg = new Dialog(act,
+            android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        final FrameLayout root = new FrameLayout(act);
+        final CarEditorView[] vista = new CarEditorView[1];
+        vista[0] = new CarEditorView(act, d);
+        // La vista recibe los toques (pellizco/arrastre, Fase 3).
+        vista[0].setClickable(true);
+        root.addView(vista[0], new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT));"""
+NUEVO_LAYOUT = """        final Dialog dlg = new Dialog(act,
+            android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        // Layout (lista de referencia, 6 dic): vertical. Arriba la
+        // fila con la vista (72%) y la lista deslizable (28%);
+        // abajo la barra de botones. Antes era un FrameLayout con
+        // la vista a pantalla completa y la barra flotando encima.
+        final LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout fila = new LinearLayout(act);
+        fila.setOrientation(LinearLayout.HORIZONTAL);
+        final CarEditorView[] vista = new CarEditorView[1];
+        vista[0] = new CarEditorView(act, d);
+        // La vista recibe los toques (pellizco/arrastre, Fase 3).
+        vista[0].setClickable(true);
+        final LinearLayout.LayoutParams paramsVista =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.MATCH_PARENT, 72f);
+        fila.addView(vista[0], paramsVista);
+        // Lista deslizable de referencia (derecha, 28%): los 110
+        // originales de cars.bin. Al tocar un nombre, ese auto
+        // pasa a ser la referencia (cambiarReferencia). No
+        // interfiere con el pellizco/arrastre: es otra vista, los
+        // toques caen en ella, no en el CarEditorView. Su listener
+        // se pone DESPUES de los botones (ver abajo), para que el
+        // orden de las clases internas no cambie (GUARDAR $3,
+        // RESTAURAR $4, VOLVER $5, NITRO $6, lista $7).
+        final List<String> nombres = nombresOriginales(act);
+        final ListView lista = new ListView(act);
+        lista.setBackgroundColor(Color.rgb(20, 20, 24));
+        if (nombres != null && !nombres.isEmpty()) {
+            ArrayAdapter<String> adap = new ArrayAdapter<String>(act,
+                    android.R.layout.simple_list_item_1, nombres);
+            lista.setAdapter(adap);
+            int idxRef = nombres.indexOf("Impreza P1");
+            if (idxRef >= 0) lista.setSelection(idxRef);
+        } else if (nombres == null) {
+            toast(act, "No se pudo leer cars.bin (lista vacia)");
+        }
+        fila.addView(lista, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 28f));
+        root.addView(fila, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));"""
+
+# Barra: comentario actualizado, sin 'dens' (la barra ya no flota
+# encima de la vista), y NITRO declarado ANTES que GUARDAR.
+VIEJO_BARRA_INI = """        // Barra inferior (Fase 4): GUARDAR escribe PNG + fx y
+        // recarga la vista desde disco; RESTAURAR vuelve la vista
+        // a los valores con los que se abrio (solo en pantalla);
+        // VOLVER cierra sin guardar. La vista va en el indice 0
+        // (detras de la barra) y se recrea al guardar.
+        final float dens = act.getResources().getDisplayMetrics().density;
+        LinearLayout barra = new LinearLayout(act);
+        barra.setOrientation(LinearLayout.HORIZONTAL);
+        barra.setGravity(Gravity.CENTER_HORIZONTAL);
+        Button guardarB = new Button(act);
+        guardarB.setText("GUARDAR");"""
+NUEVO_BARRA_INI = """        // Barra inferior (Fase 4 + lista/nitro): GUARDAR escribe
+        // PNG + fx y recarga la vista desde disco; RESTAURAR
+        // vuelve la vista a los valores con los que se abrio (solo
+        // en pantalla); NITRO activa el modo mover-nitro
+        // (arrastrar mueve la flama, no el auto); VOLVER cierra
+        // sin guardar. Al guardar, la vista se recrea en la fila
+        // (indice 0, con los mismos params 72%).
+        LinearLayout barra = new LinearLayout(act);
+        barra.setOrientation(LinearLayout.HORIZONTAL);
+        barra.setGravity(Gravity.CENTER_HORIZONTAL);
+        // NITRO se declara ANTES que GUARDAR: su handler resetea
+        // el texto al recargar la vista tras guardar.
+        final Button nitroB = new Button(act);
+        nitroB.setText("NITRO");
+        Button guardarB = new Button(act);
+        guardarB.setText("GUARDAR");"""
+
+# GUARDAR: la vista se recrea en la fila (no en el root) y el
+# boton NITRO vuelve a "NITRO" (el modo se apaga al recargar).
+VIEJO_GUARDAR_RELOAD = """                            CarEditorView nv =
+                                    new CarEditorView(act, nd);
+                            nv.setClickable(true);
+                            root.removeView(vista[0]);
+                            root.addView(nv, 0);
+                            vista[0] = nv;"""
+NUEVO_GUARDAR_RELOAD = """                            CarEditorView nv =
+                                    new CarEditorView(act, nd);
+                            nv.setClickable(true);
+                            fila.removeView(vista[0]);
+                            fila.addView(nv, 0, paramsVista);
+                            vista[0] = nv;
+                            nitroB.setText("NITRO");"""
+
+# RESTAURAR: tambien resetea el texto del boton NITRO.
+VIEJO_RESTAURAR_B = """        restaurarB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                vista[0].restaurar();
+            }
+        });"""
+NUEVO_RESTAURAR_B = """        restaurarB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                vista[0].restaurar();
+                nitroB.setText("NITRO");
+            }
+        });"""
+
+# Final de la barra: listener NITRO ($6) + listener de la lista
+# ($7, DESPUES de los botones para no renumerar $3-$5) + la
+# barra como fila inferior (no flotando encima de la vista).
+VIEJO_BARRA_FIN = """        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(volver);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        lp.bottomMargin = (int) (16 * dens + 0.5f);
+        root.addView(barra, lp);
+        dlg.setContentView(root);"""
+NUEVO_BARRA_FIN = """        nitroB.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!vista[0].getDatos().hasNitro) {
+                    toast(act, "Este auto no tiene nitro");
+                    return;
+                }
+                boolean on = !vista[0].isModoNitro();
+                vista[0].setModoNitro(on);
+                nitroB.setText(on ? "NITRO: ON" : "NITRO");
+                toast(act, on
+                        ? "Mover nitro: arrastra la flama con 1 dedo"
+                        : "Mover nitro: OFF (arrastrar mueve el auto)");
+            }
+        });
+        // Listener de la lista (DESPUES de los botones, para que
+        // el orden de las clases internas no cambie: GUARDAR $3,
+        // RESTAURAR $4, VOLVER $5, NITRO $6, lista $7).
+        lista.setOnItemClickListener(
+                new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View v,
+                    int pos, long id) {
+                cambiarReferencia(act, vista[0], nombres.get(pos));
+            }
+        });
+        barra.addView(guardarB);
+        barra.addView(restaurarB);
+        barra.addView(nitroB);
+        barra.addView(volver);
+        root.addView(barra, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        dlg.setContentView(root);"""
+
+# (C) GUARDAR: el nitro movido tambien cuenta como cambio.
+VIEJO_SINCAMBIOS = """        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f) {"""
+NUEVO_SINCAMBIOS = """        // Sin cambios -> nada que guardar (asi un segundo GUARDAR
+        // tras recargar no re-escribe ni re-muestrea el PNG).
+        // El nitro movido en modo NITRO tambien cuenta como cambio.
+        if (Math.abs(s - 1f) < 0.001f && Math.abs(tx) < 0.5f
+                && Math.abs(ty) < 0.5f && !view.isNitroMovido()) {"""
+
+# (C) GUARDAR: si el nitro se movio, manda la posicion de la vista.
+VIEJO_NITRO_SRC = """        int nitroX = CarBuilder.le(bin, c2);
+        int nitroY = CarBuilder.le(bin, c2 + 4);"""
+NUEVO_NITRO_SRC = """        int nitroX = CarBuilder.le(bin, c2);
+        int nitroY = CarBuilder.le(bin, c2 + 4);
+        // Si el nitro se movio en el editor (modo NITRO), manda
+        // la posicion de la vista (en coordenadas del registro);
+        // si no, la de disco (como antes, sin cambios).
+        if (view.isNitroMovido()) {
+            nitroX = view.getNitroX();
+            nitroY = view.getNitroY();
+        }"""
+
+# (B) Metodos nuevos (antes de extraNames).
+VIEJO_METODOS = """    // Nombres de los autos creados (solo cars_extra.bin)."""
+NUEVO_METODOS = """    // Nombres internos de TODOS los autos originales de cars.bin
+    // (assets "cars.bin": conteo en offset 8, registros desde
+    // 12). Mismo recorrido que TemplatePicker.loadNames (con su
+    // fallback a /sdcard/addcars/cars.bin). null = error de
+    // lectura (la lista queda vacia, no se rompe nada).
+    static List<String> nombresOriginales(Activity act) {
+        ArrayList<String> out = new ArrayList<String>();
+        byte[] all = null;
+        try {
+            InputStream in = act.getAssets().open("cars.bin");
+            all = new byte[in.available()];
+            int off = 0, n;
+            while (off < all.length
+                    && (n = in.read(all, off, all.length - off)) > 0) {
+                off += n;
+            }
+            in.close();
+        } catch (Throwable t1) {
+            try {
+                FileInputStream fin = new FileInputStream(
+                        "/sdcard/addcars/cars.bin");
+                all = new byte[fin.available()];
+                int off = 0, n;
+                while (off < all.length
+                        && (n = fin.read(all, off,
+                                all.length - off)) > 0) {
+                    off += n;
+                }
+                fin.close();
+            } catch (Throwable t2) {
+                return null;
+            }
+        }
+        try {
+            int count = CarBuilder.le(all, 8);
+            int pos = 12;
+            for (int i = 0; i < count; i++) {
+                CarBuilder.Rec r = CarBuilder.rec(all, pos);
+                if (r == null) break;
+                if (r.name != null && r.name.length() > 0) {
+                    out.add(r.name);
+                }
+                pos = r.end;
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+        return out;
+    }
+
+    // Cambia la referencia del editor a otro auto original: carga
+    // su _Detail.png de los assets del APK (graphics/cars/<nombre>
+    // _Detail.png), mide su lienzo y su bbox (escaneo de alfa,
+    // como cargar()) y actualiza Datos. Como los lienzos son de
+    // diferentes tamanos, las bbox salen de diferentes tamanos:
+    // eso es CORRECTO (comparar lienzo vs lienzo con la escala
+    // comun, asi la comparacion es honesta). La referencia
+    // inicial sigue siendo el Impreza P1. Si el PNG no esta, se
+    // avisa y la referencia no cambia.
+    static void cambiarReferencia(Activity act, CarEditorView view,
+                                   String nombre) {
+        if (view == null || nombre == null) return;
+        CarEditor.Datos d = view.getDatos();
+        if (d == null) return;
+        Bitmap ref = null;
+        try {
+            InputStream in = act.getAssets().open(
+                    "graphics/cars/" + nombre + "_Detail.png");
+            try {
+                ref = BitmapFactory.decodeStream(in);
+            } finally {
+                try { in.close(); } catch (Throwable t) {}
+            }
+        } catch (Throwable t) {
+            ref = null;
+        }
+        if (ref == null) {
+            toast(act, "No esta el _Detail.png de " + nombre);
+            return;
+        }
+        int[] rb = bbox(ref);
+        Bitmap viejo = d.ref;
+        d.ref = ref;
+        d.refName = nombre;
+        d.refCanvasW = ref.getWidth();
+        d.refCanvasH = ref.getHeight();
+        d.refBboxL = rb[0]; d.refBboxT = rb[1];
+        d.refBboxR = rb[2]; d.refBboxB = rb[3];
+        d.hasRef = true;
+        if (viejo != null && viejo != ref) {
+            try { viejo.recycle(); } catch (Throwable t) {}
+        }
+        view.invalidate();
+        toast(act, "Referencia: " + nombre);
+    }
+
+    // Nombres de los autos creados (solo cars_extra.bin)."""
+
+
+# Pares (viejo, nuevo, descripcion) del editor, a nivel de
+# modulo: los usan aplicar_editor() y el pre-vuelo.
+PARES_EDITOR = ((VIEJO_IMP1, NUEVO_IMP1, "import Color"),
+                (VIEJO_IMP2, NUEVO_IMP2, "imports widget"),
+                (VIEJO_REFNAME, NUEVO_REFNAME, "Datos.refName"),
+                (VIEJO_CARGAR_REF, NUEVO_CARGAR_REF, "cargar refName"),
+                (VIEJO_LAYOUT, NUEVO_LAYOUT, "layout dialogo"),
+                (VIEJO_BARRA_INI, NUEVO_BARRA_INI, "barra inicio"),
+                (VIEJO_GUARDAR_RELOAD, NUEVO_GUARDAR_RELOAD,
+                 "guardar recarga"),
+                (VIEJO_RESTAURAR_B, NUEVO_RESTAURAR_B, "restaurar"),
+                (VIEJO_BARRA_FIN, NUEVO_BARRA_FIN, "barra final"),
+                (VIEJO_SINCAMBIOS, NUEVO_SINCAMBIOS, "sin cambios"),
+                (VIEJO_NITRO_SRC, NUEVO_NITRO_SRC, "nitro guardar"),
+                (VIEJO_METODOS, NUEVO_METODOS, "metodos nuevos"))
+
+
+def aplicar_editor():
+    """Aplica los cambios en trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    print("== Lista + nitro en trabajo/CarEditor.java ==")
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src = read(JAVA_EDITOR)
+    # Idempotencia PRIMERO (antes que la sanidad de base).
+    if "nombresOriginales" in src and "cambiarReferencia" in src \
+            and "NITRO: ON" in src:
+        print("  nombresOriginales + cambiarReferencia + NITRO: ON")
+        print("  ya estan en CarEditor.java: YA esta aplicado.")
+        print("  (no se hace nada)")
+        return False
+    # Sanidad: CarEditor de la Fase 4.
+    for need in ("guardar(Activity", "reloadLists", "escribirAtomico",
+                 "validarBin", "antes_editor", "openEditor(",
+                 "extraNames()", "root.removeView(vista[0])"):
+        if need not in src:
+            fail("CarEditor.java no trae %s (no es el de la Fase 4?)"
+                 % need)
+    pares = PARES_EDITOR
+    for viejo, nuevo, que in pares:
+        n = src.count(viejo)
+        if n != 1:
+            fail("ancla editor %s: aparece %d veces (se esperaba 1)"
+                 % (que, n))
+        if nuevo in src:
+            fail("el bloque nuevo de editor %s ya esta (parche a "
+                 "medias? restaura desde .antes_lista_referencia)"
+                 % que)
+    for viejo, nuevo, que in pares:
+        src = src.replace(viejo, nuevo)
+    src = _reemplazar(src, VIEJO_JAVADOC_ED, NUEVO_JAVADOC_ED,
+                      False, "javadoc editor")
+    for viejo, nuevo, que in pares:
+        if nuevo not in src:
+            fail("verificacion editor: el bloque nuevo de %s no "
+                 "quedo (error interno)" % que)
+        # Si el nuevo CONTIENE al viejo (insercion pura), el viejo
+        # debe aparecer exactamente 1 vez (dentro del nuevo); si
+        # no lo contiene, debe haber desaparecido (0 veces).
+        n_viejo = src.count(viejo)
+        if viejo in nuevo:
+            if n_viejo != 1:
+                fail("verificacion editor: el bloque viejo de %s "
+                     "aparece %d veces (se esperaba 1, dentro del "
+                     "nuevo)" % (que, n_viejo))
+        elif n_viejo != 0:
+            fail("verificacion editor: el bloque viejo de %s sigue "
+                 "(error interno)" % que)
+    if "import android.widget.FrameLayout;" in src \
+            or "new FrameLayout" in src \
+            or "FrameLayout.LayoutParams" in src:
+        fail("verificacion editor: todavia hay FrameLayout en "
+             "codigo (error interno)")
+    if "root.removeView(vista[0])" in src:
+        fail("verificacion editor: todavia se recrea en root "
+             "(error interno)")
+    backup(JAVA_EDITOR, BAK)
+    write(JAVA_EDITOR, src)
+    print("  OK [imports + Datos.refName]")
+    print("  OK [layout vertical: vista 72% + lista 28%]")
+    print("  OK [botones GUARDAR/RESTAURAR/NITRO/VOLVER]")
+    print("  OK [nombresOriginales + cambiarReferencia]")
+    print("  OK [guardar: nitro movido + sin cambios]")
+    print("  (trabajo/CarEditor.java actualizado; respaldo %s)"
+          % (JAVA_EDITOR + BAK))
+    return True
+
+# ------------------------------------------------------------------ clase
+def _campo_flotante(sm, nombre):
+    """Valor del campo estatico final <nombre> en el .smali, o None
+    si no se halla su declaracion con valor. baksmali lo escribe
+    como '.field ... <nombre>:F = <valor>f'."""
+    m = re.search(re.escape(nombre) + r":F\s*=\s*([0-9.eE+-]+)f?",
+                  sm)
+    return m.group(1) if m else None
+
+
+def _verificar_escala_smali(sm):
+    """La vista compilada trae AVAIL 0.50 (el agrandado visual) y
+    LINEA_Y 0.7667 (SIN CAMBIO), y ninguno del ajuste garage."""
+    v_avail = _campo_flotante(sm, "AVAIL_FRAC")
+    v_linea = _campo_flotante(sm, "LINEA_Y_FRAC")
+    if v_avail is not None and v_linea is not None:
+        try:
+            if abs(float(v_avail) - 0.5) > 0.001:
+                fail("CarEditorView.smali: AVAIL_FRAC = %s "
+                     "(se esperaba 0.50f)" % v_avail)
+        except ValueError:
+            fail("CarEditorView.smali: AVAIL_FRAC = %s (no numerico)"
+                 % v_avail)
+        if not v_linea.startswith("0.7666666"):
+            fail("CarEditorView.smali: LINEA_Y_FRAC = %s "
+                 "(se esperaba 0.76666665f)" % v_linea)
+    else:
+        print("  AVISO: sin declaracion con valor en el .smali; "
+              "se verifica por literales")
+        if "0.5f" not in sm:
+            fail("CarEditorView.smali: no trae el literal 0.5f")
+        if "0.7666666" not in sm:
+            fail("CarEditorView.smali: no trae el literal "
+                 "0.76666665f")
+    if "0.37f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.37f "
+             "(ajuste garage)")
+    if "0.7395833" in sm:
+        fail("CarEditorView.smali: todavia trae 0.7395833 "
+             "(ajuste garage)")
+    if "0.28f" in sm:
+        fail("CarEditorView.smali: todavia trae 0.28f (AVAIL viejo)")
+
+
+def _verificar_firmas_smali(sm):
+    """La vista compilada trae las firmas con sFija (escala comun,
+    sin cambio) y los metodos nuevos del modo nitro."""
+    if "transform(IIFFIF)[F" not in sm:
+        fail("CarEditorView.smali: no trae transform(IIFFIF)[F "
+             "(la firma con sFija de la escala comun)")
+    if "transform(IIFFI)[F" in sm:
+        fail("CarEditorView.smali: todavia trae transform(IIFFI)[F "
+             "(la firma vieja sin sFija)")
+    nuevo_dib = ("dibujarAuto(Landroid/graphics/Canvas;"
+                 "Landroid/graphics/Bitmap;"
+                 "IIIIIIFFIZLandroid/graphics/Paint;F)[F")
+    if nuevo_dib not in sm:
+        fail("CarEditorView.smali: no trae la firma de dibujarAuto "
+             "con sFija")
+    for need in ("setModoNitro", "isModoNitro", "moverNitroA",
+                 "isNitroMovido", "getNitroX", "getNitroY",
+                 "clampInt"):
+        if need not in sm:
+            fail("CarEditorView.smali: no trae %s (modo nitro)"
+                 % need)
+
+
+def instalar_clase():
+    print("== Instalar CarEditor.java + CarEditorView.java ==")
+    for src in (JAVA_EDITOR, JAVA_VIEW):
+        if not os.path.exists(src):
+            fail("no esta %s (baja %s a trabajo/)"
+                 % (src, os.path.basename(src)))
+    src_view = read(JAVA_VIEW)
+    if "AVAIL_FRAC = 0.50f" not in src_view \
+            or "moverNitroA" not in src_view:
+        fail("CarEditorView.java no trae AVAIL 0.50f y moverNitroA "
+             "antes de compilar (no se aplico el cambio?)")
+    if ESPERADO_LINEA not in src_view:
+        fail("CarEditorView.java no trae LINEA_Y 368f/480f antes "
+             "de compilar")
+    src_editor = read(JAVA_EDITOR)
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter"):
+        if need not in src_editor:
+            fail("CarEditor.java no trae %s antes de compilar "
+                 "(no se aplico el cambio?)" % need)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put (Fase 4: el guardado parchea el registro
+    # con CarBuilder.put).
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados (el wildcard
+    # falla porque otros archivos necesitan stubs).
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    # LECCION v2.2 (5 dic): hay que copiar TODAS las .smali, no
+    # solo el .smali principal; si falta una interna, el tap
+    # revienta con NoClassDefFoundError. Se exige que CADA .class
+    # de javac tenga su .smali instalado, y ademas las 10.
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan10 = ESPERADAS_10 - halladas
+    if faltan10:
+        fail("no estan las 10 clases: faltan %s"
+             % ", ".join(sorted(faltan10)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames()",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView", "ArrayAdapter"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        # $3=GUARDAR, $4=RESTAURAR, $5=VOLVER, $6=NITRO: los cuatro
+        # son View.OnClickListener (en ese orden en el codigo).
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        # $7 = toque de la lista (AdapterView.OnItemClickListener).
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+    # La vista compilada trae AVAIL 0.50 y LINEA_Y 0.7667, las
+    # firmas con sFija y los metodos del modo nitro.
+    sm_view = read(os.path.join("java/smali/com/mod",
+                                "CarEditorView.smali"))
+    _verificar_escala_smali(sm_view)
+    _verificar_firmas_smali(sm_view)
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas de AMBOS archivos
+    ANTES de parchear nada. Asi un fallo en el editor no deja la
+    vista ya parcheada (atomico entre archivos, no solo por
+    archivo). Si un archivo ya esta aplicado, se salta (es
+    idempotente). No escribe nada."""
+    print("== Pre-vuelo (anclas de ambos archivos) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    vista_ya = ("AVAIL_FRAC = 0.50f" in src_v
+                and "moverNitroA" in src_v)
+    editor_ya = ("nombresOriginales" in src_e
+                 and "cambiarReferencia" in src_e
+                 and "NITRO: ON" in src_e)
+    if not vista_ya:
+        for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                     "float sComun = 0f;", "float sFija"):
+            if need not in src_v:
+                fail("pre-vuelo vista: no trae %s" % need)
+        for viejo, nuevo, que in PARES_VISTA:
+            n = src_v.count(viejo)
+            if n != 1:
+                fail("pre-vuelo vista %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_v:
+                fail("pre-vuelo vista %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    if not editor_ya:
+        for need in ("guardar(Activity", "reloadLists",
+                     "escribirAtomico", "validarBin", "antes_editor",
+                     "openEditor(", "extraNames()",
+                     "root.removeView(vista[0])"):
+            if need not in src_e:
+                fail("pre-vuelo editor: no trae %s" % need)
+        for viejo, nuevo, que in PARES_EDITOR:
+            n = src_e.count(viejo)
+            if n != 1:
+                fail("pre-vuelo editor %s: aparece %d veces "
+                     "(se esperaba 1)" % (que, n))
+            if nuevo in src_e:
+                fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                     "(parche a medias?)" % que)
+    print("  OK [anclas de ambos archivos]")
+
+
+print("== Lista de referencia + agrandar + mover nitro ==")
+print("  (AVAIL 0.28 -> 0.50, mismo factor para los dos autos;")
+print("   lista deslizable con los 110 originales; boton NITRO)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_vista = aplicar_vista()
+cambio_editor = aplicar_editor()
+if not cambio_vista and not cambio_editor:
+    print("LISTO. Marca: " + MARK + " (ya aplicada)")
+    print("No se recompilo ni reinstalo nada.")
+    sys.exit(0)
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt "
+      "&& adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego:")
+print("  - EDITAR AUTO -> lista de creados -> elegir "
+      "Tsuru_GSR_2000.")
+print("  - Los dos autos se ven MAS GRANDES (~1.8x) y a la")
+print("    derecha hay una lista deslizable con los 110 autos;")
+print("    el Tsuru arranca superpuesto al fantasma como antes.")
+print("  - Tocar otro nombre (p. ej. Golf_GTI): la referencia")
+print("    cambia (su cuadro y su nombre arriba), con su propio")
+print("    lienzo/bbox; el creado NO cambia.")
+print("  - Boton NITRO: al activarlo (NITRO: ON) arrastrar con")
+print("    1 dedo mueve la FLAMA (el auto no se mueve); al")
+print("    desactivarlo el arrastre vuelve a mover el auto.")
+print("    GUARDAR escribe la posicion nueva del nitro.")
+print("  - Pellizcar/arrastrar/GUARDAR/RESTAURAR/VOLVER siguen")
+print("    igual; al igualar bbox con bbox y GUARDAR, en el juego")
+print("    queda del mismo tamano que la referencia.")

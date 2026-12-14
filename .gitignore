@@ -1,0 +1,7 @@
+*.apk
+*.bin
+dec_totalfix/
+respaldo/
+telefono/
+*.keystore
+scripts/log_*.txt

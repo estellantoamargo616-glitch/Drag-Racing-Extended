@@ -1,0 +1,236 @@
+#!/bin/bash
+# Commit beta 9.0 (7 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-9.0/:
+#  - el APK construido (Drag Racing Extended beta 9.0.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Reemplaza a la beta 8.1.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta90.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-9.0"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 9.0 =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 9.0.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 9.0.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 9.0 (7 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos originales.
+Reemplaza a la beta 8.1. Base: beta 8.1 + sub-logos + renombre + sub-logo en
+el generador + bajar PNG 5px.
+
+1) SUB-LOGOS POR AUTO (7 dic 05:24 - 06:45, INSTALADO Y VERIFICADO EN JUEGO).
+   - Idea de Melissa: un sub-logo dentro de la marca. Ejemplo: la RAM SRT10
+     se queda en Dodge pero muestra el logo de RAM. Lo mismo para generados.
+   - El campo logo manda casilla E imagen a la vez, asi que cambiarlo solo
+     moveria el auto de casilla y cambiaria la clave de logros. Por eso el
+     sub-logo NO toca el campo logo: clase nueva com.mod.SubLogo con
+     imageFor(car, brandLogo), que devuelve el sub-logo si el auto tiene
+     uno en el mapa y la imagen existe, y si no el logo de marca.
+   - Mapa horneado assets/sublogos.txt (17 autos) + mapa externo
+     /sdcard/addcars/sublogos.txt (para creados, manda sobre el horneado
+     si su imagen existe). Imagenes de originales/horneados horneadas en
+     assets/graphics/logos/; creados en /sdcard/addlogo/.
+   - 17 autos, 14 imagenes, formula 140x100 sin desbordar (restriccion
+     de Melissa: "cuida que los originales que vamos a meter no se
+     desborden"). Si otro auto usa el mismo sub-logo, se REUTILIZA el
+     existente (RAM compartida por RAM SRT y Cashplay; SVT por Cobra y
+     Raptor; SRT por SRT4 y Charger).
+   - Sitios parcheados (3): CarLotView (concesionario, 0.63f),
+     MyGarageView (garage, 0.7f), DailyDealsView (ofertas, 0.7f). La
+     casilla de marca, el filtro, los logros y Flurry NO se tocan.
+     FALTAN: RaceLobbyView (lobby de carrera) y CarListPanel
+     (lista chica) — ahi se sigue viendo el logo de marca.
+   - Fase 1 (8 autos, 6 imagenes): RAM SRT, Cashplay=RAM, Corvette ZR1,
+     Mustang BOSS 429, Shelby GT500, Cobra=SVT, Raptor=SVT, Viper.
+   - Fase 2 (9 autos mas): SRT4=SRT, 370Z Nismo=Nismo, CLS63=AMG,
+     Charger=SRT, Bowler Nemesis=Bowler, Brabus SLS=Brabus, SLR
+     Hamann=Hamann, Novitec Rosso=NovitecRosso, 9FF GT9R=9FF.
+   - Fix AMG: el interno del CLS63 es MB_CLS_63, no el visible
+     "Mercedes-Benz CLS63 AMG". Corregido 7 dic 06:41, verificado
+     en juego 06:45 ("todo bien").
+   - OJO Brabus: se usa el Brabus.png DEL JUEGO (2,092 B), no el de
+     Melissa (98,103 B), porque ya existia horneado y el fijar lo
+     salto. Si en juego no se ve como ella quiere, reemplazarlo a
+     mano con respaldo y re-hornear.
+   - OJO wordmarks bajos: SRT 140x22, Nismo 140x17, AMG 140x14.
+     Caben en 140x100 pero se veran pequenos en el hueco.
+   - Instaladores: fijar_sublogo.txt (procesa/hornea PNG con
+     removeBg + recorte al bbox + encajar 140x100) e
+     instalar_sublogo.txt (marca sublogo). Diseno en
+     diseno_sublogo.txt.
+
+2) RENOMBRE DE LOS 110 ORIGINALES (7 dic 07:06 - 07:36, INSTALADO,
+   PRUEBA DE FUEGO SUPERADA).
+   - Visibles limpios: se quita el prefijo de marca ("BMW M3 E92" ->
+     "M3 E92", "Porsche 911 Carrera 997" -> "911 Carrera 997") y los
+     nombres de CM se reemplazan por el real ("CM E111s" -> "Elise",
+     "CM One" -> "One 77", "CM F1" -> "F1", "CM Turbo RV" ->
+     "Turbo RV"). Correcciones: X3M -> X5M (idx 75), Ram SRT-10 ->
+     SRT-10 (idx 76), Cashplay -> SRT-10 Cashplay (idx 97),
+     Daycab -> Cascadia (idx 98), Peterbilt -> 579 (idx 99),
+     Thor -> AeroStar (idx 101), Gallardo y Enzo (parche2).
+     370Z normal vs 370Z Nismo Z-Tune (idx 59/60).
+   - 77 autos: 76 visibles + 6 logos. 33 sin cambio.
+   - Logos: AR -> "Alfa Romeo" (idx 8, 13), AM -> "Aston Martin"
+     (idx 14), MB -> "Mercedes Benz" (idx 1, 16, 24). Las 3
+     imagenes nuevas se crean copiando la existente (AR.png,
+     AM.png, MB.png). Las casillas viejas desaparecen solas
+     (BrandListView arma las casillas desde los logos distintos
+     existentes). Los PNG viejos NO se borraron.
+   - El interno (carName) NO cambia en ningun auto: es lo que
+     carga los PNG del auto. El desc (visible) no es clave en
+     DealerGears, SubLogo, GarageSeed ni CarCreator.
+   - Los 17 sub-logos se conservan: la clave del mapa es el
+     interno y el renombre no lo toca. Los 3 Mercedes cambian de
+     casilla ("MB" -> "Mercedes Benz") pero siguen mostrando
+     AMG, Brabus y Hamann.
+   - cars.bin: 47,376 B -> 46,552 B (110 registros). Respaldos:
+     cars.bin.antes_renombrar y cars.bin.antes_renombrar2.
+   - PRUEBA DE FUEGO 7 dic 07:36 (desinstalar + borrar carpetas
+     + instalar en limpio): Melissa: "si, sobrevivio".
+   - Scripts: renombrar_originales.txt (+ parche2),
+     verificar_sublogos_tras_renombre.txt,
+     listar_carsbin_visible.txt, cambios_nombres_110.txt,
+     riesgos_nombres_110.txt. RIESGO: los 6 autos que cambian
+     de logo podrian perder el reconocimiento de sus logros
+     (los logros usan el texto del logo como clave).
+
+3) SUB-LOGO EN EL GENERADOR (7 dic 07:36 - 08:09, INSTALADO Y
+   VERIFICADO EN JUEGO).
+   - Idea de Melissa: poder anadir sub-logos al crear un auto, y
+     que los 14 que ya tenemos aparezcan como opciones, como la
+     lista de logos principal.
+   - Clase nueva com.mod.SubLogoPicker: lista "Ninguno" + los 14
+     horneados (leidos del mapa en tiempo de ejecucion, sin lista
+     fija) + los de /sdcard/addlogo/ que no esten (Top Secret).
+     Fila "Sub-logo:" tras la de Logo en CarForm.show().
+     La eleccion viaja por el estatico SubLogoPicker.selected.
+   - Al crear con exito, el hook en CarCreator.create escribe
+     <interno>=<sub> en /sdcard/addcars/sublogos.txt y resetea
+     selected. Un segundo auto NO hereda la seleccion del
+     anterior (por verificar en juego).
+   - SubLogo.java ACTUALIZADO: para entradas externas, imageFor
+     tambien comprueba la imagen horneada en el APK
+     (AssetManager.list graphics/logos), asi un creado puede usar
+     un sub-logo horneado (RAM) sin copiarlo fuera del APK.
+   - PROCESADO (confirmacion de Melissa 7 dic 07:51: "se supone
+     que los sub logos deben ajustarse como lo hacen los
+     principales"): al elegir un sub-logo EXTERNO (Top Secret),
+     el picker lo procesa con CarForm.processLogo (removeBg tol
+     30 + encajar 140x100, sin ampliar; respaldo .antes_sublogo;
+     si queda en blanco o falla, toast y no guarda la seleccion).
+     OJO: processLogo NO recorta al bbox (eso solo lo hace el
+     fijar de la PC), asi que un logo con mucho espacio vacio
+     quedara mas chico; para lo mas grande posible, procesarlo
+     con fijar_sublogo.txt en la PC antes.
+   - El primer build FALLO (7 dic 08:02): el hook usaba
+     invoke-static {p3, v23} y p3 es v27 (.locals 24), fuera de
+     v0-v15. FIX v2: invoke-static/range {v23..v24} +
+     move-object/from16 + const/16; el instalador detecta el
+     hook roto, restaura CarCreator.smali desde
+     .antes_sublogo_gen y lo vuelve a parchear. Re-corrido
+     08:08 PERFECTO, build FIRMA_OK, install Success 700 ms.
+   - VERIFICADO EN JUEGO: el Supra V12 Top Secret dorado, creado
+     con el sub-logo Top Secret (captura 7 dic 08:48).
+   - Instalador: instalar_sublogo_generador.txt (marca
+     sublogo_gen). Diseno en diseno_sublogo_generador.txt.
+
+4) BAJAR PNG 5PX (7 dic 08:56 - 09:16, INSTALADO Y VERIFICADO
+   EN JUEGO).
+   - Detalle de Melissa (captura Supra 08:48): en la rueda
+     DELANTERA el neumatico negro original asoma por abajo del
+     rin dorado; la trasera se ve bien.
+   - Sugerencia de Melissa: que el PNG (_Detail.png) se acomode
+     un poco hacia abajo al crearlo, asi la carroceria tapa lo
+     que sobresale de la llanta. Decidido 09:00: 5 px.
+   - CarImages.create baja el contenido del _Detail.png 5 px
+     dentro del lienzo (si llega al borde inferior, el lienzo
+     crece 5 px de alto para no recortar; el bbox NO cambia de
+     tamano, asi que el auto NO se ve mas grande).
+   - Clase nueva com.mod.BajarPng.apply(byte[] rec), enganchada
+     con hook smali en CarCreator.create tras el build: suma 5
+     a d1y (fO+40), d2y (fO+48), d3y (fO+56, SOLO si d3 !=
+     (0,0) — si es (0,0) es el centinela de "no hay tercera
+     rueda" y bajarlo podria dibujar un rin suelto) y nitroY
+     (nitroO+4, para seguir sobre la punta del escape). La
+     llanta (X1/Y1/X2/Y2) se queda donde esta; no se tocan
+     wheelD, precio, curva, marchas ni traccion.
+   - NO se recompila CarCreator.java: su .txt no trae los hooks
+     smali de traccion, curva y sub-logo, y recompilarlo los
+     borraria. La logica va en BajarPng (Java) + hook smali.
+   - Instalado 09:15 PERFECTO (pre-vuelos OK, 2 clases,
+     hook BajarPng.apply(v1) tras el build). Build FIRMA_OK
+     09:15 (APK 52,043,753 B), install Success 990 ms 09:16.
+   - VERIFICADO EN JUEGO (Melissa 7 dic 09:21): "listo, ya
+     quedo".
+   - OJO: solo aplica al CREAR autos nuevos; los ya creados no
+     cambian (el Supra V12 habria que recrearlo o arreglarlo
+     con el editor).
+   - Instalador: instalar_bajar_png_5px.txt (marca
+     bajar_png_5px).
+
+5) LO QUE YA TRAIA LA BETA 8.1 (7 dic 04:38).
+   - Sonido One-77 (mid 5 -> 18) y Tuatara (mid 16 -> 2).
+   - GarageSeed LIMPIO (sin toast): siembra los 110 originales
+     en el garage por defecto (de 60 a 110, verificado en juego
+     7 dic 03:11: "Si ahi estan todos"). Sin tocar
+     compra/desbloqueo.
+   - Editor post-creacion Fases 1-6 + GUARDAR fix1/fix2 (sin
+     limite de lienzo, re-sellado de bordes con alfa 255).
+   - Tamano resuelto, simplificacion de la creacion, APK LIMPIO
+     con 110 originales, fix precio 0 con plantilla manual, fix
+     lienzo sin desfase, pantalla gris con generados resuelta,
+     logos Pronello y Puma dentro del APK, CurvePicker,
+     auto-plantilla sin creados, generador 1-10 marchas.
+   - Detalle en respaldo/beta-8.1/cambios.txt.
+
+PENDIENTES (no en este commit):
+   - Parche CarBuilder al crear para que el registro use
+     frontWheelY (hoy los creados salen con Y1=Y2). Diseno +
+     instalador de diagnostico en
+     diseno_fase6_carbuilder_horneados.txt /
+     instalar_carbuilder_frontwheely.txt (no modifican nada).
+   - Horneados editables (editar un horneado desde el editor).
+   - Curva auto-seleccionada por el lienzo.
+   - Sub-logos en RaceLobbyView (lobby de carrera) y
+     CarListPanel (lista chica): hoy muestran el logo de marca.
+   - Boton SUB-LOGO en el editor para creados existentes
+     (disenado como idea, no implementado). Al hornear un
+     creado con sub-logo, habra que hornear tambien su imagen
+     y su entrada del mapa (flujo no construido).
+   - Verificar en juego el sonido del One-77 y el Tuatara en
+     carrera.
+   - Verificar detallado del renombre: casillas Alfa Romeo /
+     Aston Martin / Mercedes Benz, desaparicion de AR/AM/MB,
+     los 17 sub-logos y garage con 110 (solo consta que
+     sobrevivio a la instalacion limpia).
+   - Vigilar Brabus (se usa el Brabus.png del juego, no el de
+     Melissa) y los wordmarks bajos SRT/Nismo/AMG y el 9FF.
+   - Re-crear los autos frescos en la limpia (Jetta VR6 Mk4,
+     Golf Clubsport S, VUHL 05, XTR, Pronello, Puma, Jesko,
+     Regera, Koenigsegg, Monte Carlo, Golf GTI 24/Mk1,
+     Mastretta MXT) con precio y nivel bien. Candidatos nuevos:
+     Viper SRT10 ACR (600 hp, 1,535 kg, RWD, 6 marchas) y
+     Supra V12 Top Secret (930 hp, ~1,550 kg, RWD, 6 marchas,
+     ya creado como sorpresa con el sub-logo Top Secret).
+   - Colgado de la carga de carrera con creados (diagnostico
+     diagnosticar_carga_carrera.txt, sin correr).
+   - Verificaciones de la Fase 4 del editor: recentrado
+     automatico, segundo GUARDAR "Sin cambios", RUEDA F y
+     RUEDAS tras el fix2.
+   - Probar el limite de autos comprados para una coleccion
+     futura mayor que 110.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 9.0 LISTO en $RESPALDO"
+ls -la "$RESPALDO"

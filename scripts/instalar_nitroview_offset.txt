@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR OFFSET NITROVIEW — corrige el desfase visual del puntero del
+nitro para que la vista previa coincida con la carrera (5 dic 2026).
+
+PROBLEMA (medido en juego, auto creado "_R_", Tramontana gris):
+  En el NitroView, Melissa toco el escape y el nitro quedo en (-46, 45)
+  con la base de la flama en el escape segun la vista previa.
+  Pero en CARRERA la flama salia 52 px a la izquierda y 32 px abajo
+  del escape. Con una correccion de prueba (+50 X, -30 Y) se paso al
+  otro lado (50 px derecha, 33 px arriba), y con los dos puntos la
+  escala en carrera quedo en ~2.1 px por unidad de nitro. El nitro
+  exacto para caer en el escape es (-20, 30).
+  Conclusion: la vista previa pone la flama en el escape con nitro
+  (-46,45), pero la carrera necesita (-20,30) para el mismo punto.
+
+CALIBRACION (constante, documentada por si hay que ajustarla):
+  OFFSET_NITRO = (+26 en X, -15 en Y) en unidades de nitro.
+  O sea: nitro_carrera = nitro_vista_previa + (26, -15).
+  Origen: medicion 2026-12-05 en el _R_ (dos puntos en carrera).
+  Es una cantidad fija del anclaje vista-previa vs carrera, no del
+  auto: al XTR le hizo falta casi lo mismo (+47, -27) desde el
+  default, que es el mismo desfase visto desde otro punto. Si un
+  auto futuro necesitara otro offset (otro tamano/lienzo), se
+  cambian DX_NITRO / DY_NITRO aqui y se vuelve a correr.
+
+CORRECCION (a flameL / flameT / setFlame del NitroView):
+  La vista previa debe dibujar la flama en el escape cuando el nitro
+  es el DE CARRERA, y al tocar el escape debe dar el nitro DE CARRERA.
+  Eso es un cambio de anclaje, no de la flama: se mueven las
+  constantes que convierten nitro <-> posicion de lienzo.
+  En terminos del neto de cada metodo (flameL = nitroX + cL,
+  flameT = nitroY + cT, setFlame = inversa exacta):
+    cL' = cL - 26        (la flama se dibuja 26 mas a la izquierda)
+    cT' = cT + 15        (la flama se dibuja 15 mas abajo)
+    setFlame X: la constante sumada sube +26
+    setFlame Y: la constante sumada baja -15
+  Con la base del Java (cL=-0.65, cT=-5.5) eso da flameL =
+  nitroX - 26.65, flameT = nitroY + 9.5, setFlame = (l + 26.65,
+  t - 9.5). Pero el smali vivo de dec_totalfix trae parches
+  (recal40, desvio50) y su base puede ser otra (p. ej. cL=-4 o
+  cL=+46, cT=0). Por eso este instalador NO pone valores absolutos:
+  detecta las constantes vivas, verifica que flameL/flameT/setFlame
+  sean inversas entre si, y aplica el DELTA. El resultado se
+  comporta igual sea cual sea la base.
+
+METODO: parche smali directo (no se recompila Java).
+  El instalador de WheelPicker (instalar_wheelpicker_scroll.txt)
+  SALTA a proposito el NitroView.smali porque el vivo trae parches
+  (puntero + recal40 + desvio50) que se perderian al recompilar
+  desde el Java viejo. Recompilar aqui seria peor: hay que tocar
+  solo 4 constantes dentro de 3 metodos, y el parche smali las
+  cambia sin tocar registros, estructura ni el resto del WheelPicker.
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_nitroview_offset.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Prueba: crea un auto nuevo, toca el escape en el NitroView y corre;
+  la flama debe caer en el escape en carrera sin corregir a mano.
+"""
+import os, re, shutil, struct, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_nitroviewoffset"
+MARK = "nitroviewoffset"
+
+# Calibracion 2026-12-05 (auto _R_): nitro_carrera = nitro_preview + (DX, DY).
+DX_NITRO = 26.0    # +26 en X (la flama de carrera va 26 a la derecha de la preview)
+DY_NITRO = -15.0   # -15 en Y (la flama de carrera va 15 arriba de la preview)
+
+# Puntos de verificacion (medicion _R_): con estas constantes la base de
+# la flama debe caer en el mismo punto de lienzo en ambos casos.
+PREVIEW_NITRO = (-46.0, 45.0)   # nitro que la preview daba al tocar el escape
+RACE_NITRO = (-20.0, 30.0)      # nitro que la carrera necesita para ese punto
+
+
+def f32(hexstr):
+    return struct.unpack("<f", struct.pack("<I", int(hexstr, 16)))[0]
+
+
+def h32(x):
+    return "0x%08x" % struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def metodo(txt, nombre):
+    m = re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)",
+        txt, re.S)
+    return m
+
+
+def const_lineas(body):
+    """Devuelve [(idx_linea, registro, hex, instruccion)] de cada carga
+    de constante float en el cuerpo, en orden."""
+    out = []
+    for i, ln in enumerate(body.split("\n")):
+        m = re.match(r"^(\s*)(const(?:/high16)?)\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+        if m:
+            out.append((i, m.group(3), m.group(4), m.group(2)))
+    return out
+
+
+def reemplazar_constante(body, idx_linea, nuevo_valor):
+    """Reemplaza la constante de la linea idx_linea por nuevo_valor.
+    Si el nuevo valor no cabe en const/high16 (16 bits bajos != 0),
+    cambia la instruccion a const. Devuelve el cuerpo nuevo."""
+    lineas = body.split("\n")
+    ln = lineas[idx_linea]
+    m = re.match(r"^(\s*)(const(?:/high16)?)\s+([vp]\d+),\s+0x[0-9a-fA-F]+\b(.*)$", ln)
+    if not m:
+        raise SystemExit("ERROR interno: la linea ya no es una constante: %r" % ln)
+    indent, instr, reg, resto = m.group(1), m.group(2), m.group(3), m.group(4)
+    nuevo_hex = h32(nuevo_valor)
+    if instr == "const/high16" and int(nuevo_hex, 16) & 0xFFFF != 0:
+        instr = "const"
+    lineas[idx_linea] = "%s%s %s, %s    # %.4gf" % (indent, instr, reg, nuevo_hex, nuevo_valor)
+    return "\n".join(lineas)
+
+
+def pares_const_op(body, regs, ops):
+    """Empareja cada carga de constante con la siguiente operacion
+    float que la usa (sub-float/add-float sobre el mismo registro).
+    Devuelve [(idx_const, valor_float, op)] en orden de aparicion.
+    Las lineas de comentario o en blanco entre ambas no importan."""
+    lineas = body.split("\n")
+    consts = const_lineas(body)
+    res = []
+    usado = set()
+    for j, ln in enumerate(lineas):
+        m = re.match(r"^\s*(sub|add)-float/2addr\s+([vp]\d+),\s+([vp]\d+)\s*$", ln)
+        if not m:
+            continue
+        op, dst, src = m.group(1), m.group(2), m.group(3)
+        if op not in ops:
+            continue
+        # La constante es la ultima carga de ese registro antes de esta linea.
+        cand = [c for c in consts if c[0] < j and c[1] == src and c[0] not in usado]
+        if not cand:
+            continue
+        idx, reg, hexv, instr = cand[-1]
+        res.append((idx, f32(hexv), op))
+        usado.add(idx)
+    return res
+
+
+def main():
+    if not os.path.exists(P):
+        print("ERROR: no está", P); sys.exit(1)
+    with open(P, "r", encoding="utf-8", errors="replace") as f:
+        txt = f.read()
+    if MARK in txt:
+        print("El offset del NitroView ya está aplicado (marca %s). Nada que hacer." % MARK)
+        return 0
+    if not os.path.exists(BAK):
+        shutil.copy2(P, BAK)
+        print("Respaldo:", BAK)
+
+    # ---------- flameL: neto cL (flameL = nitroX + cL) ----------
+    m = metodo(txt, "flameL")
+    if not m:
+        print("ERROR: no se halló el método flameL"); sys.exit(1)
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    pares = pares_const_op(body, None, ("sub", "add"))
+    if not pares:
+        print("ERROR: flameL sin constantes float reconocibles"); print(body[:600]); sys.exit(1)
+    # cL = (suma de add) - (suma de sub); y cual constante tocar:
+    # si hay add, se baja el add en DX; si no, se sube el sub en DX.
+    cL = 0.0
+    add_par = [p for p in pares if p[2] == "add"]
+    sub_par = [p for p in pares if p[2] == "sub"]
+    for _, v, op in pares:
+        cL += v if op == "add" else -v
+    if add_par:
+        idx, val, _ = add_par[-1]
+        nuevo = val - DX_NITRO
+        body = reemplazar_constante(body, idx, nuevo)
+        print("  flameL: add %.4g -> %.4g (neto cL %.4g -> %.4g)" % (val, nuevo, cL, cL - DX_NITRO))
+    elif sub_par:
+        idx, val, _ = sub_par[-1]
+        nuevo = val + DX_NITRO
+        body = reemplazar_constante(body, idx, nuevo)
+        print("  flameL: sub %.4g -> %.4g (neto cL %.4g -> %.4g)" % (val, nuevo, cL, cL - DX_NITRO))
+    else:
+        print("ERROR: flameL sin sub ni add"); sys.exit(1)
+    cL_new = cL - DX_NITRO
+    txt = txt[:m.start()] + head + body + tail + txt[m.end():]
+    print("OK [1/3] flameL(): neto %.4g -> %.4g" % (cL, cL_new))
+
+    # ---------- flameT: neto cT (flameT = nitroY + cT) ----------
+    m = metodo(txt, "flameT")
+    if not m:
+        print("ERROR: no se halló el método flameT"); sys.exit(1)
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    pares = pares_const_op(body, None, ("sub", "add"))
+    if not pares:
+        print("ERROR: flameT sin constantes float reconocibles"); print(body[:600]); sys.exit(1)
+    cT = 0.0
+    for _, v, op in pares:
+        cT += v if op == "add" else -v
+    # Para subir el neto en -DY_NITRO (= +15): bajar el sub en 15, o
+    # subir el add en 15. Aqui solo hay sub en la practica.
+    if len(pares) == 1 and pares[0][2] == "sub":
+        idx, val, _ = pares[0]
+        nuevo = val + DY_NITRO  # DY es -15: sub 5.5 -> -9.5 ; sub 0 -> -15
+        body = reemplazar_constante(body, idx, nuevo)
+        print("  flameT: sub %.4g -> %.4g (neto cT %.4g -> %.4g)" % (val, nuevo, cT, cT - DY_NITRO))
+    elif [p for p in pares if p[2] == "add"]:
+        idx, val, _ = [p for p in pares if p[2] == "add"][-1]
+        nuevo = val - DY_NITRO
+        body = reemplazar_constante(body, idx, nuevo)
+        print("  flameT: add %.4g -> %.4g (neto cT %.4g -> %.4g)" % (val, nuevo, cT, cT - DY_NITRO))
+    else:
+        print("ERROR: flameT con estructura no reconocida"); print(body[:600]); sys.exit(1)
+    cT_new = cT - DY_NITRO
+    txt = txt[:m.start()] + head + body + tail + txt[m.end():]
+    print("OK [2/3] flameT(): neto %.4g -> %.4g" % (cT, cT_new))
+
+    # ---------- setFlame: nitroX = l - cL, nitroY = t - cT ----------
+    m = metodo(txt, "setFlame")
+    if not m:
+        print("ERROR: no se halló el método setFlame"); sys.exit(1)
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    lineas = body.split("\n")
+    # Constante sumada a p1 (nitroX) y a p2 (nitroY): la carga de
+    # constante inmediatamente anterior a cada add-float/2addr p1/p2.
+    def const_antes_de_add(reg_dst):
+        last = None
+        for j, ln in enumerate(lineas):
+            cm = re.match(r"^\s*const(?:/high16)?\s+([vp]\d+),\s+0x([0-9a-fA-F]+)\b", ln)
+            if cm:
+                last = (j, cm.group(1), cm.group(2))
+            am = re.match(r"^\s*add-float/2addr\s+%s,\s+([vp]\d+)\s*$" % re.escape(reg_dst), ln)
+            if am and last is not None and last[1] == am.group(1):
+                return last
+        return None
+    cx = const_antes_de_add("p1")
+    cy = const_antes_de_add("p2")
+    if cx is None or cy is None:
+        print("ERROR: setFlame sin constantes de suma reconocibles"); print(body[:800]); sys.exit(1)
+    ax = f32(cx[2])
+    ay = f32(cy[2])
+    # Consistencia: setFlame debe ser la inversa de flameL/flameT
+    # (nitroX = l - cL  =>  constante sumada = -cL).
+    if abs(ax - (-cL)) > 0.01 or abs(ay - (-cT)) > 0.01:
+        print("ERROR: setFlame no es la inversa de flameL/flameT "
+              "(X %.4g vs %.4g, Y %.4g vs %.4g); no se toca nada." % (ax, -cL, ay, -cT))
+        sys.exit(1)
+    nuevo_ax = ax + DX_NITRO
+    nuevo_ay = ay + DY_NITRO
+    body = reemplazar_constante(body, cx[0], nuevo_ax)
+    # Recomputar indices tras el primer reemplazo (misma cantidad de lineas).
+    body = reemplazar_constante(body, cy[0], nuevo_ay)
+    txt = txt[:m.start()] + head + body + tail + txt[m.end():]
+    print("OK [3/3] setFlame(): X %.4g -> %.4g, Y %.4g -> %.4g" % (ax, nuevo_ax, ay, nuevo_ay))
+
+    # ---------- Verificacion: la base cae en el mismo punto ----------
+    # Base preview con nitro viejo y constantes viejas == base con
+    # nitro de carrera y constantes nuevas (a redondeo de entero).
+    def base(nx, ny, cLv, cTv):
+        return (nx + cLv + 67.0, ny + cTv + 11.0)
+    b_vieja = base(PREVIEW_NITRO[0], PREVIEW_NITRO[1], cL, cT)
+    b_nueva = base(RACE_NITRO[0], RACE_NITRO[1], cL_new, cT_new)
+    if abs(b_vieja[0] - b_nueva[0]) > 0.01 or abs(b_vieja[1] - b_nueva[1]) > 0.01:
+        print("ERROR: verificacion fallo: base vieja %s vs nueva %s" % (b_vieja, b_nueva))
+        sys.exit(1)
+    print("Verificacion: base en escape = (%.2f, %.2f) con nitro preview %s "
+          "y con nitro carrera %s" % (b_vieja[0], b_vieja[1], PREVIEW_NITRO, RACE_NITRO))
+
+    txt = ("# %s: offset vista-previa vs carrera (+26 X, -15 Y), "
+           "calibracion 2026-12-05 auto _R_\n" % MARK) + txt
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print("PARCHE OFFSET NITROVIEW APLICADO en", P)
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Prueba: crea un auto nuevo, toca el escape en el NitroView y corre;")
+    print("la flama debe caer en el escape en carrera sin corregir a mano.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

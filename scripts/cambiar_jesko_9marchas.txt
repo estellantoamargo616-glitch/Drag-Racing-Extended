@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+JESKO A 9 MARCHAS (4 dic).
+Los dos Jesko tienen 7 marchas (3.0 -> 0.6452). Se parte ese
+mismo rango en 9, con la interpolacion geometrica del propio
+builder (g1 * (gN/g1)^(i/8)): misma 1a (mismo arranque) y misma
+9a (misma velocidad punta), solo relaciones mas cerradas.
+Se cambian los DOS lados, porque la linea guardada en
+dealer_gears.txt manda sobre el registro en tuner y carrera:
+  - cars.bin: Jesko_Attack [112] y Jesko_Absolut [113], nGear 7->9
+  - dealer_gears.txt: la linea de marchas de cada uno, misma
+    final 3.4444, con las 9 relaciones nuevas. Las lineas
+    #nitro y #mejoras NO se tocan.
+El GenTuner es dinamico (sin tope fijo): con 9 marchas muestra
+9 sliders. La carrera recibe las 9 via DealerGears.applyToCar
+(parche RaceView marchas).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/cambiar_jesko_9marchas.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, os, shutil, subprocess, sys, re
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+BAK = CARSBIN + ".antes_jesko_9marchas"
+GEARS_TXT = "/sdcard/addcars/assets/dealer_gears.txt"
+GEARS_BAK = os.path.join(PROYECTO, "trabajo/dealer_gears.txt.antes_jesko_9marchas")
+JESKOS = ("Jesko_Attack", "Jesko_Absolut")
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+def fmt(x):
+    s = f"{x:.7f}".rstrip('0').rstrip('.')
+    return s if s else "0"
+
+print("== Jesko a 9 marchas ==")
+if not os.path.exists(BAK):
+    shutil.copy2(CARSBIN, BAK)
+    print("Respaldo cars.bin:", BAK)
+else:
+    print("Respaldo cars.bin ya existe:", BAK)
+
+d = open(CARSBIN, "rb").read()
+count = struct.unpack_from('<i', d, 8)[0]
+print(f"cars.bin: {len(d)} B, {count} autos")
+o = 12
+registros = []
+for i in range(count):
+    inicio = o
+    name, _ = utf(d, o)
+    fin = rec_end(d, o)
+    registros.append((name, inicio, fin))
+    o = fin
+if o != len(d):
+    print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d)}"); sys.exit(1)
+
+nuevos = {}
+for nombre in JESKOS:
+    idx = None
+    for i, (nm, _, _) in enumerate(registros):
+        if nm == nombre:
+            idx = i
+            break
+    if idx is None:
+        print(f"ERROR: no esta {nombre} en cars.bin"); sys.exit(1)
+    nm, inicio, fin = registros[idx]
+    o2 = inicio
+    _, o2 = utf(d, o2)
+    _, o2 = utf(d, o2)
+    o2 += 40
+    ng = struct.unpack_from('<i', d, o2)[0]
+    gearOff = o2 + 4
+    ratios = struct.unpack_from('<%df' % ng, d, gearOff)
+    print(f"{nombre} [{idx}]: nGear={ng}, 1a={ratios[0]}, ultima={ratios[-1]}")
+    if ng != 7:
+        print(f"ERROR: se esperaban 7 marchas en {nombre}, hay {ng}"); sys.exit(1)
+    g1, gN = ratios[0], ratios[-1]
+    # Partir el rango en 9 (interpolacion geometrica del builder).
+    nueve = [g1 * ((gN / g1) ** (i / 8.0)) for i in range(9)]
+    print(f"  nuevas 9: {', '.join(fmt(x) for x in nueve)}")
+    nuevo_rec = (d[inicio:gearOff - 4] + struct.pack('<i', 9)
+                 + struct.pack('<9f', *nueve)
+                 + d[gearOff + 4 * ng:fin])
+    print(f"  registro: {fin - inicio} B -> {len(nuevo_rec)} B")
+    nuevos[nombre] = nuevo_rec
+
+blob = b"".join(
+    nuevos.get(nm2, d[s:e]) for nm2, s, e in registros
+)
+nuevo = d[:12] + blob
+open(CARSBIN, "wb").write(nuevo)
+print(f"cars.bin ahora: {len(nuevo)} B, {count} autos")
+
+# Verificar re-leyendo.
+d2 = open(CARSBIN, "rb").read()
+count2 = struct.unpack_from('<i', d2, 8)[0]
+o = 12
+ok = {n: False for n in JESKOS}
+for i in range(count2):
+    inicio2 = o
+    name2, _ = utf(d2, o)
+    fin2 = rec_end(d2, o)
+    if name2 in JESKOS:
+        o3 = inicio2
+        _, o3 = utf(d2, o3)
+        _, o3 = utf(d2, o3)
+        o3 += 40
+        ng2 = struct.unpack_from('<i', d2, o3)[0]
+        r2 = struct.unpack_from('<%df' % ng2, d2, o3 + 4)
+        print(f"Verificado: {name2} indice {i}, nGear={ng2}, 1a={r2[0]}, 9a={r2[-1]}")
+        ok[name2] = (ng2 == 9)
+    o = fin2
+if o != len(d2):
+    print(f"ERROR: verificacion: parseo termino en {o}, archivo {len(d2)}"); sys.exit(1)
+if not all(ok.values()):
+    print("ERROR: la verificacion fallo"); sys.exit(1)
+print("cars.bin OK.")
+
+# --- dealer_gears.txt: la linea de marchas de cada Jesko ---
+print()
+print("== dealer_gears.txt ==")
+r = subprocess.run(["adb", "pull", GEARS_TXT, "/tmp/dealer_gears_jesko.txt"],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    print("ERROR: adb pull de dealer_gears.txt fallo"); print(r.stdout, r.stderr); sys.exit(1)
+lineas = open("/tmp/dealer_gears_jesko.txt", "r", encoding="utf-8", errors="replace").read().splitlines()
+if not os.path.exists(GEARS_BAK):
+    shutil.copy2("/tmp/dealer_gears_jesko.txt", GEARS_BAK)
+    print("Respaldo dealer_gears.txt:", GEARS_BAK)
+
+# Las 9 relaciones (las mismas que se escribieron en cars.bin).
+nueve = None
+for nombre in JESKOS:
+    pass
+# Recalcular desde el cars.bin ya verificado (para no depender de memoria).
+d3 = open(CARSBIN, "rb").read()
+o = 12
+ratios9 = {}
+for i in range(count2):
+    inicio3 = o
+    name3, _ = utf(d3, o)
+    fin3 = rec_end(d3, o)
+    if name3 in JESKOS:
+        o4 = inicio3
+        _, o4 = utf(d3, o4)
+        _, o4 = utf(d3, o4)
+        o4 += 40
+        ng3 = struct.unpack_from('<i', d3, o4)[0]
+        ratios9[name3] = struct.unpack_from('<%df' % ng3, d3, o4 + 4)
+    o = fin3
+
+cambiadas = 0
+nuevas_lineas = []
+for linea in lineas:
+    m = re.match(r'^(Jesko_Attack|Jesko_Absolut):([0-9.]+),', linea)
+    if m:
+        nombre, final = m.group(1), m.group(2)
+        nueva = nombre + ":" + final + "," + ",".join(fmt(x) for x in ratios9[nombre])
+        print(f"  {linea.strip()}")
+        print(f"  -> {nueva}")
+        nuevas_lineas.append(nueva)
+        cambiadas += 1
+    else:
+        nuevas_lineas.append(linea)
+if cambiadas != 2:
+    print(f"ERROR: se esperaban 2 lineas de marchas Jesko, se cambiaron {cambiadas}"); sys.exit(1)
+open("/tmp/dealer_gears_jesko.txt", "w", encoding="utf-8").write("\n".join(nuevas_lineas) + "\n")
+r = subprocess.run(["adb", "push", "/tmp/dealer_gears_jesko.txt", GEARS_TXT],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    print("ERROR: adb push de dealer_gears.txt fallo"); print(r.stdout, r.stderr); sys.exit(1)
+r = subprocess.run(["adb", "shell", "grep", "-i", "jesko", GEARS_TXT],
+                   capture_output=True, text=True)
+print("En el telefono ahora:")
+print(r.stdout)
+print("LISTO. Ahora: construir e instalar. Cierra el juego por completo")
+print("y reabrelo para que relea dealer_gears.txt (queda en memoria).")

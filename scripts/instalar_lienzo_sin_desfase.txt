@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX DESFASE DEL LIENZO: la seleccion de tamano se aplica EN LA MISMA
+VUELTA (sin retraso de 1-3 rondas).
+
+CAUSA (verificado en codigo):
+  La posicion del lienzo vive SOLO en la vista del Spinner
+  (CarForm.sizeSpinner, estatico). No hay ningun estatico que guarde
+  la posicion elegida. buildSizeSelector() crea un spinner NUEVO en
+  pos 0 cada vez que se abre el formulario Y cada vez que se abre el
+  comparador, y sobrescribe el estatico. Asi:
+  - Lo elegido en el FORMULARIO se pierde cuando el comparador crea
+    su propio spinner (pos 0 = Plantilla) y sobrescribe el estatico.
+  - Lo elegido en el COMPARADOR se pierde al cerrar el dialogo: la
+    proxima vuelta se crea otro spinner nuevo en pos 0.
+  applySize() lee sizeSpinner.getSelectedItemPosition() en vivo, asi
+  que lee el spinner que el estatico apunte en ese momento, que puede
+  ser el de la vuelta anterior o un pos 0 recien creado. De ahi el
+  retraso de 1 a 3 vueltas: la eleccion solo "agarra" cuando se hace
+  en el spinner que applySize() lee en esa vuelta.
+  El flujo applySize -> setCanvas -> render ES correcto (setCanvas se
+  llama una sola vez en cada ruta y despues de applySize); el problema
+  es solo QUE spinner lee applySize.
+
+FIX (minimo, 4 puntos, no toca precio, curvas, guardado ni valores):
+  1) Nuevo estatico CarForm.sizePos:I = 0 (la posicion elegida).
+  2) CarForm$7.onItemSelected (listener del spinner de tamano, lo usan
+     el formulario Y el comparador): escribe la posicion en sizePos
+     en el momento en que la usuaria la elige.
+  3) CarForm.buildSizeSelector: tras setAdapter, restaura la seleccion
+     con setSelection(sizePos), para que el spinner recien creado
+     muestre la eleccion guardada (y no un pos 0 nuevo).
+  Con esto la eleccion sobrevive al cambio de dialogo y applySize()
+  (que ya lee el spinner en vivo) lee siempre la posicion elegida,
+  en la misma vuelta. No se cambia la logica de applySize().
+  4) RESETEO A AUTOMATICO (Melissa 5 dic 04:22): al terminar la
+     creacion con exito, sizePos vuelve a 0 (pos 0 = Plantilla /
+     Automatico), para que la proxima vuelta empiece en Automatico y
+     la proxima eleccion manual se respete en ese mismo momento.
+     Se resetea en los DOS caminos de creacion, justo tras el create
+     exitoso (despues de que applySize() ya leyo el tamano elegido):
+     (a) SizeCompare.doCreate() en :cond_0, y (b) CarForm$5.onClick()
+     en :cond_13. Solo en exito: si el create falla, sizePos NO se
+     resetea (para reintentar con el mismo tamano). El reseteo es
+     const/4 v2, 0x0 + sput v2, sizePos (v2 libre en ambos puntos,
+     .locals 28 y 30; no toca .locals ni usa invokes con p).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_lienzo_sin_desfase.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldos: CarForm.smali.antes_sizepos, CarForm$7.smali.antes_sizepos,
+  SizeCompare.smali.antes_sizepos, CarForm$5.smali.antes_sizepos
+Idempotente: si ya esta aplicado, lo dice y sale 0. Si esta el v1
+  (puntos 1-3) sin el reseteo, agrega solo el punto 4.
+Aborto limpio: si no encuentra un ancla, no escribe nada y sale con error.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+CF = os.path.join(BASE, "CarForm.smali")
+C7 = os.path.join(BASE, "CarForm$7.smali")
+SC = os.path.join(BASE, "SizeCompare.smali")
+C5 = os.path.join(BASE, "CarForm$5.smali")
+MARK = "sizePos"
+RESET_MARK = "volver a Automatico"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_sizepos"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    else:
+        print("  respaldo ya existe:", b)
+    return b
+
+# ---------------------------------------------------------------- 1) campo sizePos
+print("== CarForm.sizePos (campo) ==")
+if not os.path.exists(CF):
+    print("ERROR: no esta", CF); sys.exit(1)
+backup(CF)
+s = read(CF)
+if "CarForm;->sizePos:I" in s or ".field public static sizePos:I" in s:
+    print("  sizePos ya existe (se salta)")
+else:
+    anchor = ".field public static sizeSpinner:Landroid/widget/Spinner;"
+    if s.count(anchor) != 1:
+        print("ERROR: el campo sizeSpinner aparece %d veces (se esperaba 1)" % s.count(anchor))
+        sys.exit(1)
+    s = s.replace(anchor, anchor + "\n\n.field public static sizePos:I = 0x0", 1)
+    write(CF, s)
+    print("  OK [campo sizePos]")
+
+# ---------------------------------------------------------------- 3) buildSizeSelector: restaurar seleccion
+print("== CarForm.buildSizeSelector (restaurar seleccion) ==")
+s = read(CF)
+if "sizePos" in s and "setSelection" in s and "CarForm;->sizePos:I" in s:
+    # Verificar que el setSelection de sizePos ya este en buildSizeSelector
+    a = s.find(".method public static buildSizeSelector(")
+    b = s.find(".end method", a) if a >= 0 else -1
+    if a >= 0 and b > a and "sizePos" in s[a:b]:
+        print("  ya esta aplicado en buildSizeSelector (se salta)")
+    else:
+        print("  sizePos existe pero no en buildSizeSelector; se aplica abajo")
+        a = -1  # forzar aplicacion
+else:
+    a = -1
+if not ("sizePos" in s and "setSelection" in s):
+    a = s.find(".method public static buildSizeSelector(")
+    if a < 0:
+        print("ERROR: no se hallo buildSizeSelector() en CarForm.smali")
+        sys.exit(1)
+    # Ancla: el setAdapter del spinner de tamano (v1) + layout params.
+    # En buildSizeSelector el spinner es v1 y el adapter v4; en
+    # buildRefSpinner (otro archivo) el spinner es v2, asi que dentro
+    # de CarForm.smali esta ancla es unica.
+    anchor = ("    invoke-virtual {v1, v4}, Landroid/widget/Spinner;->setAdapter(Landroid/widget/SpinnerAdapter;)V\n"
+              "\n"
+              "    const/4 v7, -0x1\n")
+    if s.count(anchor) != 1:
+        print("ERROR: el ancla de setAdapter en buildSizeSelector aparece %d veces (se esperaba 1)" % s.count(anchor))
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    # v0 esta libre en ese punto (el label ya se agrego al layout),
+    # asi que se usa para leer sizePos.
+    new = ("    invoke-virtual {v1, v4}, Landroid/widget/Spinner;->setAdapter(Landroid/widget/SpinnerAdapter;)V\n"
+           "\n"
+           "    # --- sin desfase: restaurar la posicion elegida antes ---\n"
+           "    sget v0, Lcom/mod/CarForm;->sizePos:I\n"
+           "\n"
+           "    invoke-virtual {v1, v0}, Landroid/widget/Spinner;->setSelection(I)V\n"
+           "\n"
+           "    const/4 v7, -0x1\n")
+    s = s.replace(anchor, new, 1)
+    write(CF, s)
+    # Verificar
+    s2 = read(CF)
+    a2 = s2.find(".method public static buildSizeSelector(")
+    b2 = s2.find(".end method", a2)
+    body2 = s2[a2:b2]
+    if "sizePos" not in body2 or "setSelection" not in body2:
+        print("ERROR: la verificacion de buildSizeSelector fallo tras parchear")
+        sys.exit(1)
+    print("  OK [buildSizeSelector restaura sizePos]")
+
+# ---------------------------------------------------------------- 2) CarForm$7: guardar la posicion al elegir
+print("== CarForm$7.onItemSelected (guardar posicion) ==")
+if not os.path.exists(C7):
+    print("ERROR: no esta", C7); sys.exit(1)
+backup(C7)
+t = read(C7)
+if "CarForm;->sizePos:I" in t:
+    print("  ya esta aplicado en CarForm$7 (se salta)")
+else:
+    # Ancla: la primera linea del cuerpo de onItemSelected (el iget del
+    # sizeBox). Estable en todas las versiones del listener.
+    anchor7 = "    iget-object p1, p0, Lcom/mod/CarForm$7;->val$sizeBox:Landroid/widget/LinearLayout;"
+    if t.count(anchor7) != 1:
+        print("ERROR: el ancla de onItemSelected aparece %d veces (se esperaba 1)" % t.count(anchor7))
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    new7 = ("    # --- sin desfase: guardar la posicion elegida ---\n"
+            "    sput p3, Lcom/mod/CarForm;->sizePos:I\n"
+            "\n" + anchor7)
+    t = t.replace(anchor7, new7, 1)
+    write(C7, t)
+    t2 = read(C7)
+    if "CarForm;->sizePos:I" not in t2:
+        print("ERROR: la verificacion de CarForm$7 fallo tras parchear")
+        sys.exit(1)
+    print("  OK [CarForm$7 guarda sizePos]")
+
+# ---------------------------------------------------------------- 4) Reseteo a Automatico tras crear
+# Dos caminos de creacion, ambos con exito tras CarCreator.create:
+#   (a) SizeCompare.doCreate()  -> :cond_0  (comparador)
+#   (b) CarForm$5.onClick()     -> :cond_13 (formulario)
+# En ambos, la primera instruccion del exito es
+#   const-class v2, Lcom/creativemobile/DragRacing/api/CarModelData;
+# (unica en cada archivo). Se inserta el reseteo entre la etiqueta
+# y esa instruccion. v2 esta libre ahi (.locals 28 / 30) y el
+# const/4 + sput no necesita invokes ni .locals nuevos.
+RESET_BLOCK = ("    # --- sin desfase: volver a Automatico tras crear ---\n"
+               "    const/4 v2, 0x0\n"
+               "    sput v2, Lcom/mod/CarForm;->sizePos:I\n"
+               "\n")
+
+def patch_reset(path, label, method_sig, cond_label):
+    print("== %s (%s, reseteo a Automatico) ==" % (os.path.basename(path), label))
+    if not os.path.exists(path):
+        print("ERROR: no esta", path); sys.exit(1)
+    backup(path)
+    s = read(path)
+    # Ya aplicado? El reseteo lleva su marca propia en el comentario.
+    if RESET_MARK in s:
+        # Verificar que este dentro del metodo correcto, no solo en el archivo.
+        a = s.find(method_sig)
+        b = s.find(".end method", a) if a >= 0 else -1
+        if a >= 0 and b > a and RESET_MARK in s[a:b]:
+            print("  ya esta aplicado el reseteo en", label, "(se salta)")
+            return
+        print("  marca de reseteo en el archivo pero no en", label, "; se aplica")
+    if method_sig not in s:
+        print("ERROR: no se hallo", method_sig, "en", path)
+        sys.exit(1)
+    anchor = ("    " + cond_label + "\n"
+              "    const-class v2, Lcom/creativemobile/DragRacing/api/CarModelData;\n")
+    if s.count(anchor) != 1:
+        print("ERROR: el ancla de exito en %s aparece %d veces (se esperaba 1)" % (label, s.count(anchor)))
+        print("  (la build no es la esperada; no se cambio nada)")
+        sys.exit(1)
+    new = ("    " + cond_label + "\n" + RESET_BLOCK +
+           "    const-class v2, Lcom/creativemobile/DragRacing/api/CarModelData;\n")
+    s = s.replace(anchor, new, 1)
+    write(path, s)
+    s2 = read(path)
+    a2 = s2.find(method_sig)
+    b2 = s2.find(".end method", a2)
+    if RESET_MARK not in s2[a2:b2] or "sizePos:I" not in s2[a2:b2]:
+        print("ERROR: la verificacion del reseteo fallo en", label)
+        sys.exit(1)
+    print("  OK [reseteo a Automatico en %s]" % label)
+
+patch_reset(SC, "SizeCompare.doCreate", ".method public static doCreate()V", ":cond_0")
+patch_reset(C5, "CarForm$5.onClick", ".method public onClick(Landroid/view/View;)V", ":cond_13")
+
+print()
+print("FIX LIENZO SIN DESFASE LISTO.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar: (a) vuelta 1, poner el lienzo en Golf en el comparador;")
+print("el auto debe salir tamano Golf EN ESA MISMA vuelta, sin dar otra.")
+print("(b) al terminar, el spinner vuelve a Automatico (pos 0).")
+print("(c) vuelta 2, elegir otro lienzo (p.ej. Elise); debe salir tamano")
+print("Elise EN ESA MISMA vuelta.")

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+LIMPIAR DEALER_GEARS (5 dic). Baja /sdcard/addcars/assets/dealer_gears.txt,
+lo limpia y lo vuelve a subir. El archivo se habia contaminado porque
+el DealerGears viejo parseaba las lineas #mejoras: y #nitro: como si
+fueran marchas (las metia en el cache de marchas con clave
+"Nombre#mejoras") y save() las reescribia como "6.0,6.0,..." (floats).
+Ademas loadUpgrades() descartaba las lineas con ".0" (Integer.parseInt
+tira excepcion), asi que esos autos quedaban SIN mejoras.
+
+Limpieza (NO toca valores de marchas/nitro, solo formato y duplicados):
+  - Quita la linea basura "_05:..." (duplicado corrupto del Jetta).
+  - #mejoras: por auto se queda con UNA linea en enteros. Si hay varias
+    (una ".0" y una entera), se queda con la de suma mayor (la alta que
+    Melissa puso: _R_ 5,5,5,5,5,6 y XTR 5,5,5,5,5,5). Si solo hay ".0"
+    (Huayra_Ford, Huayra_Ford_A, Huayra_Spyder_A, GTE_1600s), se convierte
+    a enteros en vez de borrarla.
+  - #nitro: un solo valor por auto (entero).
+  - Marchas: una sola linea por auto (la primera); se quitan claves con
+    "#" que no sean #mejoras/#nitro (basura del cache viejo).
+Idempotente: correrlo dos veces da el mismo archivo.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/limpiar_dealergears.txt
+Despues: el DealerGears ya parcheado (load/loadUpgrades/loadNitro) evita
+que el archivo se vuelva a contaminar al guardar.
+"""
+import subprocess, os, shutil, sys
+from collections import OrderedDict
+
+PHONE = "/sdcard/addcars/assets/dealer_gears.txt"
+TMP = "/tmp/dealer_gears_limpio.txt"
+RESPALDO_DIR = os.path.join("trabajo", "respaldo_dealergears")
+RESPALDO = os.path.join(RESPALDO_DIR, "dealer_gears.txt.antes_limpieza")
+
+def adb(*args):
+    try:
+        return subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    except FileNotFoundError:
+        class R:
+            returncode = 1
+            stdout = ""
+            stderr = "adb no encontrado"
+        return R()
+
+def a_int(s):
+    """'5' -> 5, '5.0' -> 5."""
+    return int(round(float(s.strip())))
+
+# --- bajar ---
+r = adb("pull", PHONE, TMP)
+if r.returncode != 0 or not os.path.exists(TMP):
+    print("ERROR: no se pudo bajar", PHONE)
+    print((r.stderr or r.stdout or "").strip())
+    sys.exit(1)
+
+orig = open(TMP, "r", encoding="utf-8", errors="replace").read()
+lineas = [l.strip() for l in orig.splitlines() if l.strip()]
+print(f"Original: {len(lineas)} lineas")
+
+os.makedirs(RESPALDO_DIR, exist_ok=True)
+if not os.path.exists(RESPALDO):
+    shutil.copy2(TMP, RESPALDO)
+    print("Respaldo:", RESPALDO)
+else:
+    print("Respaldo ya existe:", RESPALDO)
+
+# --- clasificar ---
+marchas = OrderedDict()   # nombre -> texto original de valores (sin tocar)
+nitro = OrderedDict()     # nombre -> int
+mejoras = OrderedDict()   # nombre -> tupla de 6 ints (la de mayor suma)
+cambios = []
+
+for ln in lineas:
+    if "#mejoras:" in ln:
+        nombre, resto = ln.split("#mejoras:", 1)
+        nombre = nombre.strip()
+        try:
+            vals = tuple(a_int(x) for x in resto.split(","))
+        except ValueError:
+            cambios.append(f"  DESCARTADA (ilegible): {ln}")
+            continue
+        if len(vals) != 6:
+            cambios.append(f"  DESCARTADA (no tiene 6 valores): {ln}")
+            continue
+        if nombre in mejoras:
+            viejo = mejoras[nombre]
+            if sum(vals) > sum(viejo):
+                mejoras[nombre] = vals
+                cambios.append(f"  {nombre} #mejoras: se queda con {','.join(map(str, vals))} "
+                               f"(suma {sum(vals)}) en vez de {','.join(map(str, viejo))} (suma {sum(viejo)})")
+            else:
+                cambios.append(f"  {nombre} #mejoras: duplicado descartado {','.join(map(str, vals))} "
+                               f"(se queda {','.join(map(str, viejo))})")
+        else:
+            mejoras[nombre] = vals
+            if ".0" in resto:
+                cambios.append(f"  {nombre} #mejoras: convertido a enteros {','.join(map(str, vals))}")
+    elif "#nitro:" in ln:
+        nombre, resto = ln.split("#nitro:", 1)
+        nombre = nombre.strip()
+        try:
+            v = a_int(resto)
+        except ValueError:
+            cambios.append(f"  DESCARTADA (ilegible): {ln}")
+            continue
+        if nombre in nitro:
+            if nitro[nombre] != v:
+                cambios.append(f"  {nombre} #nitro: duplicado con valor distinto ({nitro[nombre]} vs {v}); se queda {nitro[nombre]}")
+            else:
+                cambios.append(f"  {nombre} #nitro: duplicado descartado (se queda {v})")
+        else:
+            nitro[nombre] = v
+            if ".0" in resto:
+                cambios.append(f"  {nombre} #nitro: convertido a entero {v}")
+    else:
+        if ":" not in ln:
+            cambios.append(f"  DESCARTADA (sin ':'): {ln}")
+            continue
+        nombre, resto = ln.split(":", 1)
+        nombre = nombre.strip()
+        if nombre == "_05":
+            cambios.append(f"  BASURA quitada: {ln}")
+            continue
+        if "#" in nombre:
+            cambios.append(f"  BASURA quitada (clave contaminada): {ln}")
+            continue
+        if nombre in marchas:
+            cambios.append(f"  {nombre} marchas: duplicado descartado (se queda la primera)")
+            continue
+        marchas[nombre] = resto.strip()
+
+# --- escribir limpio ---
+salida = []
+for nombre, vals in marchas.items():
+    salida.append(f"{nombre}:{vals}")
+for nombre, v in nitro.items():
+    salida.append(f"{nombre}#nitro:{v}")
+for nombre, vals in mejoras.items():
+    salida.append(f"{nombre}#mejoras:{','.join(map(str, vals))}")
+
+texto = "\n".join(salida) + "\n"
+open(TMP, "w", encoding="utf-8").write(texto)
+
+print(f"\nLimpio: {len(salida)} lineas ({len(marchas)} marchas, {len(nitro)} nitro, {len(mejoras)} mejoras)")
+print("Cambios:")
+for c in cambios:
+    print(c)
+if not cambios:
+    print("  (ninguno: el archivo ya estaba limpio)")
+
+# --- subir y verificar ---
+r = adb("push", TMP, PHONE)
+if r.returncode != 0:
+    print("ERROR: no se pudo subir el archivo limpio")
+    print((r.stderr or r.stdout or "").strip())
+    sys.exit(1)
+r = adb("shell", "wc", "-l", PHONE)
+print("\nVerificacion en el telefono:", (r.stdout or "").strip())
+print("LIMPIO. El DealerGears parcheado ya no vuelve a generar duplicados ni '.0'.")
+print("Ahora: python3 trabajo/instalar_dealergears.txt  (si aun no se instalo el parche)")
+print("Y: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

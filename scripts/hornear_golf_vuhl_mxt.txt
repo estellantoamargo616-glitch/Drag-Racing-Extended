@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR GOLF + VUHL + MXT CON REEMPLAZO (3 dic).
+Bakea los 3 creados (Golf_GTI_Mk1, Vuhl_05_RR, MXT_Carbon) a base,
+REEMPLAZANDO los 2 viejos de pruebas (VUHL_05 idx 110 y Mastretta_MXT
+idx 111, esos grandotes que ya no tienen sentido).
+- Borra VUHL_05 y Mastretta_MXT de cars.bin (y sus 8 imagenes de
+  dec_totalfix/assets/graphics/cars/).
+- Agrega los 3 nuevos al final: 118 - 2 + 3 = 119 autos.
+  Golf_GTI_Mk1 idx 116, Vuhl_05_RR idx 117, MXT_Carbon idx 118.
+- Copia sus 12 imagenes a dec_totalfix/assets/graphics/cars/.
+- Vacía cars_extra.bin en el telefono (los 3 ya son base) y borra
+  sus 12 imagenes de /sdcard/addcars/assets/.
+- dealer_gears.txt SE CONSERVA.
+Nitro ya corregido: Golf (-57,79), Vuhl (-51,67), MXT (-57,75).
+OJO: al borrar idx 110 y 111, los autos 112-117 bajan 2 indices
+(Monte Carlo 112->110, GTI 24 113->111, Jesko Attack 114->112,
+Absolut 115->113, CCGT 116->114, One_1 117->115).
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (idx 0-109,
+que NO se mueven) y cierra el juego.
+DESPUES DE CORRER: actualizar DealerGears.BASE_COUNT 118 -> 119
+(DealerGears.java + instalar_dealergears.txt), luego construir.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_golf_vuhl_mxt.txt
+Luego: python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_golf_vuhl_mxt")
+EXTRA_TMP = "/tmp/cars_extra_hornear2.bin"
+
+NOMBRES = ["Golf_GTI_Mk1", "Vuhl_05_RR", "MXT_Carbon"]
+VIEJOS = ["VUHL_05", "Mastretta_MXT"]
+IMGS_NUEVOS = []
+for n in NOMBRES:
+    IMGS_NUEVOS += [f"{n}.png", f"{n}_Detail.png", f"{n}_Disk.png", f"{n}_Disk_b.png"]
+IMGS_VIEJOS = []
+for n in VIEJOS:
+    IMGS_VIEJOS += [f"{n}.png", f"{n}_Detail.png", f"{n}_Disk.png", f"{n}_Disk_b.png"]
+
+def adb(*args):
+    r = subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    return r
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+print("== Hornear Golf + VUHL + MXT (con reemplazo) ==")
+# 1) respaldo de cars.bin
+bak = CARSBIN + ".antes_hornear_golf_vuhl_mxt"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+
+# 2) bajar cars_extra.bin del telefono
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra = struct.unpack_from('<i', d_extra, 0)[0]
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados")
+o = 4
+regs_extra = []
+for i in range(n_extra):
+    inicio = o
+    name, _ = utf(d_extra, o)
+    fin = rec_end(d_extra, o)
+    regs_extra.append((name, inicio, fin))
+    o = fin
+if o != len(d_extra):
+    print(f"ERROR: el parseo de cars_extra termino en {o} pero mide {len(d_extra)}"); sys.exit(1)
+nombres_extra = [r[0] for r in regs_extra]
+print("Creados en el telefono:", nombres_extra)
+faltan = [n for n in NOMBRES if n not in nombres_extra]
+if faltan:
+    print("ERROR: no estan en cars_extra.bin:", faltan); sys.exit(1)
+
+# 3) respaldo del telefono en trabajo/
+os.makedirs(RESPALDO, exist_ok=True)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+print("Respaldo telefono en:", RESPALDO)
+
+# 4) bajar las 12 imagenes nuevas y copiarlas a dec_totalfix
+for img in IMGS_NUEVOS:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+# 5) parsear cars.bin, borrar los 2 viejos y agregar los 3 nuevos
+d_base = open(CARSBIN, "rb").read()
+count_base = struct.unpack_from('<i', d_base, 8)[0]
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+o = 12
+regs_base = []
+for i in range(count_base):
+    inicio = o
+    name, _ = utf(d_base, o)
+    fin = rec_end(d_base, o)
+    regs_base.append((name, inicio, fin))
+    o = fin
+if o != len(d_base):
+    print(f"ERROR: el parseo de cars.bin termino en {o} pero mide {len(d_base)}"); sys.exit(1)
+for v in VIEJOS:
+    if v not in [r[0] for r in regs_base]:
+        print("ERROR: no esta en cars.bin:", v); sys.exit(1)
+print(f"Viejos a borrar: {VIEJOS} (idx 110 y 111)")
+quedan_base = [r for r in regs_base if r[0] not in VIEJOS]
+print(f"Quedan en base: {len(quedan_base)} autos")
+blob_nuevos = b"".join(d_extra[r[1]:r[2]] for r in regs_extra if r[0] in NOMBRES)
+nuevo_count = len(quedan_base) + len(NOMBRES)
+cabecera = d_base[:8] + struct.pack('<i', nuevo_count) + d_base[12:12]
+# Reconstruir: cabecera (12 B) + registros que quedan + nuevos
+nuevo = d_base[:12]
+nuevo = nuevo[:8] + struct.pack('<i', nuevo_count) + nuevo[12:]
+nuevo += b"".join(d_base[r[1]:r[2]] for r in quedan_base)
+nuevo += blob_nuevos
+open(CARSBIN, "wb").write(nuevo)
+for k, n in enumerate(NOMBRES):
+    print(f"  indice nuevo {len(quedan_base) + k} = {n}")
+print(f"HORNEADO: cars.bin ahora tiene {nuevo_count} autos ({len(nuevo)} B)")
+
+# 6) borrar las 8 imagenes viejas de dec_totalfix
+for img in IMGS_VIEJOS:
+    p = os.path.join(IMGDIR, img)
+    if os.path.exists(p):
+        os.remove(p)
+        print(f"  borrada imagen vieja {img}")
+    else:
+        print(f"  (no estaba) {img}")
+
+# 7) vaciar cars_extra.bin en el telefono y borrar las 12 imagenes nuevas
+open("/tmp/cars_extra_vacio2.bin", "wb").write(struct.pack('<i', 0))
+r = adb("push", "/tmp/cars_extra_vacio2.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo vaciar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS_NUEVOS:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print("Telefono: cars_extra.bin vacio (0 creados) y las 12 imagenes borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO.")
+print("AHORA: actualiza DealerGears.BASE_COUNT a 119 y corre instalar_dealergears.txt,")
+print("luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

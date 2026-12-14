@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX CORREGIDO: FORZAR LA DISTANCIA DE RUEDAS DEL PRESET (v2, contra el vivo).
+Idea de Melissa (5 dic 06:35/06:53): "que el generador use las ruedas del
+auto que toma como plantilla para forzar la imagen a esa distancia de
+ruedas" / "deberia aparecer con las ruedas por ej, del gti no las suyas".
+
+POR QUE LA v1 FALLO:
+  La v1 buscaba el bloque tsz en CarForm$5.onClick (sput v30, customW).
+  El vivo NO lo tiene: el grep solo hallo tsz en el respaldo
+  .antes_presets2, y CarForm$5.smali vivo no trae customW/customH/tsz.
+  El mapa de presets vive en CarForm.applySize() y ESTA BIEN:
+    pos 0=Plantilla (resizeContent=FALSE, goto :cond_done),
+    pos 1=Seguir tipo (FALSE),
+    pos 2=Elise 272x136 (0x110/0x88),
+    pos 3=Golf 295x130 (0x127/0x82),
+    pos 4=Firestarter 368x172 (0x170/0xac),
+    pos 5=Camion 470x239 (0x1d6/0xef),
+    pos 6=Personalizado (EditText).
+  El vivo ya trae la Parte A (marca resize_ruedas en :cond_elise,
+  resizeContent=FALSE en presets).
+
+LO QUE FALTA (la causa real del "sigue saliendo grande"):
+  Aunque el lienzo sea el del preset, composeCar hace min(carScale,
+  boxFit) (no-camion) o max(carScale, boxFit) (camion), asi que el ajuste
+  por caja puede imponerse a la escala de ruedas. Hay que forzar que la
+  escala sea EXACTAMENTE carScale cuando hay preset.
+
+FIX v2 (2 partes, minimo; la Parte A del tsz se ELIMINA, no existe):
+  (B) CarForm.applySize: nuevo estatico ImageProc.forceWheels:Z.
+      Se resetea a FALSE al inicio de cada applySize (junto con
+      customW/H en 0) y se pone TRUE en la rama :cond_elise (presets,
+      pos 2-6). Plantilla y Seguir tipo quedan FALSE.
+  (C) ImageProc.composeCar: con forceWheels=TRUE, la escala es
+      EXACTAMENTE carScale (las ruedas quedan a la distancia del lienzo
+      elegido, o sea del preset): se salta el achique por caja
+      (no-camion, :cond_8) y el agrande por caja (camion, :cond_3).
+      La Escala (sizeScale) sigue multiplicando como antes. Sin preset,
+      todo queda como estaba.
+
+  DIAGNOSTICO DEL CAMINO DIRECTO (no fatal, solo informa):
+  El instalador revisa si CarForm$5.onClick llama a CarForm.applySize().
+  - Si SI: el camino directo queda cubierto por applySize (forceWheels
+    se fija ahi) y el fix vale en los dos caminos.
+  - Si NO: el preset/forceWheels solo se aplica cuando applySize corre
+    (camino del comparador, SizeCompare.doCreate). El camino directo
+    podria ignorar el preset; el seguimiento seria enganchar un llamado
+    a applySize() en onClick antes de CarCreator.create (hace falta el
+    onClick vivo para ponerlo). El instalador NO falla por esto: aplica
+    (B)+(C) igual y avisa claro.
+
+Archivos que toca (en dec_totalfix/):
+  smali_classes5/com/mod/CarForm.smali     (applySize: reset + presets)
+  smali_classes5/com/mod/ImageProc.smali   (campo forceWheels + 2 gates en composeCar)
+Respaldo: *.antes_force_ruedas (no se sobrescribe).
+Idempotente (marca: force_ruedas_preset). Aborto limpio si no se hallan
+las anclas (no escribe nada). Requiere la Parte A (marca resize_ruedas
+en CarForm.applySize).
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_forzar_ruedas_preset.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Verificar en juego (Jetta, mismo PNG y valores, plantilla RX8):
+  - preset Golf GTI: el Jetta sale del tamano del GTI POR SUS RUEDAS
+    (sus ruedas a la distancia del GTI, 150.6 px en 295x130), no grande.
+  - preset Elise: igual, con las ruedas del Elise (138.8 px en 272x136).
+  - Plantilla / Seguir tipo: igual que antes (ya funcionaban).
+  - El nitro en presets sigue pendiente (Parte B, instalar_nitro_resize.txt).
+Caveat: forzar las ruedas puede recortar un poco los extremos del auto
+si su contenido no cabe en el lienzo del preset (el Jetta es mas largo
+que el Golf); es el precio de forzar, y es lo que pidio Melissa.
+"""
+import os, re, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+CF = os.path.join(BASE, "CarForm.smali")
+C5 = os.path.join(BASE, "CarForm$5.smali")
+IP = os.path.join(BASE, "ImageProc.smali")
+MARK = "force_ruedas_preset"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def method_body(s, sig):
+    a = s.find(sig)
+    if a < 0:
+        return None
+    b = s.find(".end method", a)
+    if b < 0:
+        return None
+    return (a, b)
+
+def lines_of(s):
+    return s.split("\n")
+
+def find_label(lines, label, start=0):
+    """Indice de la linea que es exactamente el label (sin contar refs)."""
+    hits = []
+    for i in range(start, len(lines)):
+        if lines[i].strip() == label:
+            hits.append(i)
+    return hits
+
+def next_instr(lines, i):
+    """Siguiente linea que es una instruccion (no vacia ni .line)."""
+    j = i + 1
+    while j < len(lines):
+        t = lines[j].strip()
+        if t == "" or t.startswith(".line"):
+            j += 1
+            continue
+        return j
+    return None
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+print("== Fix v2: forzar la distancia de ruedas del preset ==")
+for p in (CF, IP):
+    if not os.path.exists(p):
+        fail("no esta %s" % p)
+c5_exists = os.path.exists(C5)
+
+cf = read(CF)
+ip = read(IP)
+
+# ---------------------------------------------------------------- idempotencia
+cf_m = method_body(cf, ".method public static applySize()V")
+if not cf_m:
+    fail("no se hallo applySize() en CarForm.smali")
+ip_m = method_body(ip, ".method public static composeCar([IIIDDD)[I")
+if not ip_m:
+    fail("no se hallo composeCar() en ImageProc.smali")
+
+if (MARK in cf[cf_m[0]:cf_m[1]]
+        and MARK in ip[ip_m[0]:ip_m[1]]):
+    print("  ya esta aplicado (marca %s en applySize y composeCar), no se cambia nada" % MARK)
+    print("LISTO (sin cambios).")
+    sys.exit(0)
+
+# ---------------------------------------------------------------- prerrequisito: Parte A
+if "resize_ruedas" not in cf[cf_m[0]:cf_m[1]]:
+    fail("falta la Parte A (marca resize_ruedas en CarForm.applySize). "
+         "Corre primero trabajo/instalar_resize_ruedas.txt")
+
+# ---------------------------------------------------------------- verificar anclas (SIN escribir)
+# --- ImageProc: campo resizeContent existe 1 vez, forceWheels no existe
+if ip.count(".field public static resizeContent:Z") != 1:
+    fail("campo resizeContent no aparece 1 vez en ImageProc.smali "
+         "(aparece %d)" % ip.count(".field public static resizeContent:Z"))
+if "forceWheels" in ip:
+    fail("forceWheels ya existe en ImageProc.smali (aplicacion parcial?)")
+
+# --- ImageProc composeCar: gates :cond_8 y :cond_3
+ip_lines = lines_of(ip)
+def label_instr_in_method(label, instr):
+    hits = find_label(ip_lines, label)
+    out = []
+    for h in hits:
+        off = sum(len(l) + 1 for l in ip_lines[:h])
+        if ip_m[0] <= off < ip_m[1]:
+            j = next_instr(ip_lines, h)
+            if j is not None and ip_lines[j].strip() == instr:
+                out.append((h, j))
+    return out
+
+g8 = label_instr_in_method(":cond_8", "cmpg-double v8, v4, v6")
+if len(g8) != 1:
+    fail("ancla :cond_8 + cmpg-double no aparece 1 vez en composeCar "
+         "(aparece %d)" % len(g8))
+g3 = label_instr_in_method(":cond_3", "cmpl-double v4, v9, v6")
+if len(g3) != 1:
+    fail("ancla :cond_3 + cmpl-double no aparece 1 vez en composeCar "
+         "(aparece %d)" % len(g3))
+if ":fw_t0" in ip[ip_m[0]:ip_m[1]]:
+    fail("la etiqueta :fw_t0 ya existe en composeCar")
+
+# --- CarForm applySize: bloque inicial (customW/H) 1 vez
+top_pat = re.compile(
+    r"const/4 v0, 0x0\s+"
+    r"sput v0, Lcom/mod/ImageProc;->customW:I\s+"
+    r"sput v0, Lcom/mod/ImageProc;->customH:I")
+tops = top_pat.findall(cf[cf_m[0]:cf_m[1]])
+if len(tops) != 1:
+    fail("bloque inicial de applySize (customW/H) no aparece 1 vez "
+         "(aparece %d)" % len(tops))
+# --- CarForm applySize: rama :cond_elise con marca resize_ruedas
+m_rr = cf.find("resize_ruedas", cf_m[0], cf_m[1])
+if m_rr < 0:
+    fail("marca resize_ruedas no esta en applySize")
+m_sp = cf.find("sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z",
+               m_rr, cf_m[1])
+if m_sp < 0:
+    fail("no se hallo el sput resizeContent tras la marca resize_ruedas")
+# --- CarForm applySize: la rama :cond_elise existe
+if ":cond_elise" not in cf[cf_m[0]:cf_m[1]]:
+    fail("no se hallo :cond_elise en applySize")
+
+print("  anclas verificadas (sin escribir nada todavia)")
+
+# ---------------------------------------------------------------- diagnostico camino directo (no fatal)
+print("  -- diagnostico camino directo (CarForm$5.onClick) --")
+if not c5_exists:
+    print("  AVISO: no existe CarForm$5.smali (no se puede diagnosticar el camino directo)")
+else:
+    c5 = read(C5)
+    c5_m = method_body(c5, ".method public onClick(Landroid/view/View;)V")
+    if not c5_m:
+        print("  AVISO: no se hallo onClick() en CarForm$5.smali (firma distinta?)")
+        print("         No se puede confirmar si el camino directo llama a applySize.")
+    else:
+        body5 = c5[c5_m[0]:c5_m[1]]
+        calls_apply = "CarForm;->applySize()V" in body5
+        reads_spinner = "sizeSpinner" in body5
+        sets_canvas = "customW" in body5 or "customH" in body5
+        print("  onClick llama a applySize(): %s" % ("SI" if calls_apply else "NO"))
+        print("  onClick lee sizeSpinner:   %s" % ("SI" if reads_spinner else "NO"))
+        print("  onClick pone customW/H:    %s" % ("SI" if sets_canvas else "NO"))
+        if calls_apply:
+            print("  => camino directo cubierto por applySize (forceWheels vale en los dos caminos).")
+        else:
+            print("  AVISO: el camino directo NO llama a applySize().")
+            print("         El preset/forceWheels solo se aplica cuando applySize corre")
+            print("         (camino del comparador, SizeCompare.doCreate). Si el auto")
+            print("         se crea por el camino directo, el preset podria ignorarse;")
+            print("         el seguimiento seria enganchar applySize() en onClick antes")
+            print("         de CarCreator.create (hace falta el onClick vivo).")
+            print("         Se aplica (B)+(C) igual; no se bloquea el fix.")
+
+# ---------------------------------------------------------------- respaldos
+for p in (CF, IP):
+    bak = p + ".antes_force_ruedas"
+    if not os.path.exists(bak):
+        shutil.copy2(p, bak)
+        print("  respaldo:", bak)
+    else:
+        print("  respaldo ya existe:", bak)
+
+# ---------------------------------------------------------------- (C) ImageProc: campo + gates
+# campo forceWheels tras resizeContent
+ip = ip.replace(".field public static resizeContent:Z",
+                ".field public static resizeContent:Z\n\n"
+                "# force_ruedas_preset: con preset, s = carScale (ruedas forzadas)\n"
+                ".field public static forceWheels:Z", 1)
+
+# recomputar indices tras el reemplazo del campo
+ip_m = method_body(ip, ".method public static composeCar([IIIDDD)[I")
+ip_lines = lines_of(ip)
+
+# Gate N (no-camion, :cond_8): saltar el achique por caja si forceWheels.
+# if-nez salta si v8 != 0 (forceWheels TRUE) -> a :cond_9, sin achicar.
+# v8 esta muerto en :cond_8 (cmpg-double lo sobrescribe enseguida).
+g8 = label_instr_in_method(":cond_8", "cmpg-double v8, v4, v6")
+h8, j8 = g8[0]
+gate_n = [
+    "    # --- force_ruedas_preset: con preset, s = carScale (la caja no achica) ---",
+    "    sget-boolean v8, Lcom/mod/ImageProc;->forceWheels:Z",
+    "",
+    "    if-nez v8, :cond_9",
+    "",
+]
+ip_lines[j8:j8] = gate_n
+ip = "\n".join(ip_lines)
+
+# Gate T (camion, :cond_3): saltar el agrande por caja si forceWheels.
+# if-eqz salta si v8 == 0 (forceWheels FALSE) -> :fw_t0 (camino normal);
+# si TRUE, goto :cond_4 sin agrandar. v8 se deja en 0 (lo usa aget despues).
+ip_m = method_body(ip, ".method public static composeCar([IIIDDD)[I")
+ip_lines = lines_of(ip)
+g3 = label_instr_in_method(":cond_3", "cmpl-double v4, v9, v6")
+h3, j3 = g3[0]
+gate_t = [
+    "    # --- force_ruedas_preset: con preset, no agrandar mas alla de carScale ---",
+    "    sget-boolean v8, Lcom/mod/ImageProc;->forceWheels:Z",
+    "",
+    "    if-eqz v8, :fw_t0",
+    "",
+    "    const/4 v8, 0x0",
+    "",
+    "    goto :cond_4",
+    "",
+    "    :fw_t0",
+    "    const/4 v8, 0x0",
+    "",
+]
+ip_lines[j3:j3] = gate_t
+ip = "\n".join(ip_lines)
+write(IP, ip)
+print("  OK [ImageProc: campo forceWheels + gates :cond_8 y :cond_3]")
+
+# ---------------------------------------------------------------- (B) CarForm.applySize
+# (B1) reset al inicio: forceWheels=FALSE junto con customW/H (v0 vale 0 ahi)
+cf_m = method_body(cf, ".method public static applySize()V")
+body = cf[cf_m[0]:cf_m[1]]
+new_top = ("const/4 v0, 0x0\n\n"
+           "    sput v0, Lcom/mod/ImageProc;->customW:I\n\n"
+           "    sput v0, Lcom/mod/ImageProc;->customH:I\n\n"
+           "    # --- force_ruedas_preset: cada applySize empieza sin forzar ---\n"
+           "    sput-boolean v0, Lcom/mod/ImageProc;->forceWheels:Z")
+body2, n_top = top_pat.subn(new_top, body, count=1)
+if n_top != 1:
+    print("ERROR: el reemplazo del inicio de applySize fallo")
+    print("  Restaura los respaldos: *.antes_force_ruedas")
+    sys.exit(1)
+cf = cf[:cf_m[0]] + body2 + cf[cf_m[1]:]
+
+# (B2) presets (:cond_elise): forceWheels=TRUE tras el sput resizeContent de Part A
+cf_m = method_body(cf, ".method public static applySize()V")
+m_rr = cf.find("resize_ruedas", cf_m[0], cf_m[1])
+m_sp = cf.find("sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z",
+               m_rr, cf_m[1])
+ins = m_sp + len("sput-boolean v1, Lcom/mod/ImageProc;->resizeContent:Z")
+add = ("\n\n"
+       "    # --- force_ruedas_preset: los presets fuerzan las ruedas ---\n"
+       "    const/4 v1, 0x1\n\n"
+       "    sput-boolean v1, Lcom/mod/ImageProc;->forceWheels:Z")
+cf = cf[:ins] + add + cf[ins:]
+write(CF, cf)
+print("  OK [CarForm.applySize: reset + presets con forceWheels]")
+
+# ---------------------------------------------------------------- verificacion final
+cf2 = read(CF)
+ip2 = read(IP)
+ok = True
+checks = []
+def chk(name, cond):
+    global ok
+    checks.append((name, cond))
+    if not cond:
+        ok = False
+
+cf2_m = method_body(cf2, ".method public static applySize()V")
+ip2_m = method_body(ip2, ".method public static composeCar([IIIDDD)[I")
+chk("marca en applySize", MARK in cf2[cf2_m[0]:cf2_m[1]])
+chk("marca en composeCar", MARK in ip2[ip2_m[0]:ip2_m[1]])
+chk("campo forceWheels", ".field public static forceWheels:Z" in ip2)
+chk("gate :cond_8", "if-nez v8, :cond_9" in ip2[ip2_m[0]:ip2_m[1]])
+chk("gate :cond_3", ":fw_t0" in ip2[ip2_m[0]:ip2_m[1]])
+chk("applySize reset forceWheels",
+    "sput-boolean v0, Lcom/mod/ImageProc;->forceWheels:Z" in cf2[cf2_m[0]:cf2_m[1]])
+chk("applySize presets forceWheels=TRUE",
+    "sput-boolean v1, Lcom/mod/ImageProc;->forceWheels:Z" in cf2[cf2_m[0]:cf2_m[1]])
+chk("sin tsz en CarForm$5 (no se toco)", True)
+for name, cond in checks:
+    print(("  OK [" if cond else "  FALLO [") + name + "]")
+if not ok:
+    print("ERROR: la verificacion final fallo")
+    print("  Restaura los respaldos: *.antes_force_ruedas")
+    sys.exit(1)
+
+print("LISTO. Marca:", MARK)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego (Jetta, mismo PNG y valores, plantilla RX8):")
+print("  - preset Golf GTI: sale del tamano del GTI POR SUS RUEDAS (no grande).")
+print("  - preset Elise: sale del tamano del Elise POR SUS RUEDAS.")
+print("  - Plantilla / Seguir tipo: igual que antes.")
+print("  - Si sigue grande, corre trabajo/ver_tamano_creado.txt y revisa")
+print("    el lienzo real del _Detail.png y la distancia X2-X1 del registro.")

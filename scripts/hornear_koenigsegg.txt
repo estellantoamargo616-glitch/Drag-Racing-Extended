@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR KOENIGSEGG — los 4 Koenigsegg creados pasan a base (3 dic).
+Bakea Jesko_Attack, Jesko_Absolut, CCGT y One_1 de cars_extra.bin a
+dec_totalfix/assets/cars.bin (114 -> 118) y copia sus 16 imagenes a
+dec_totalfix/assets/graphics/cars/.
+En cars_extra.bin hay 7 creados; solo se hornean los 4 Koenigsegg.
+Los otros 3 creados SE QUEDAN en cars_extra.bin con sus imagenes.
+Despues limpia solo los 4 horneados del telefono (sus 16 imagenes de
+/sdcard/addcars/assets/) para que no se dupliquen por el mismo nombre
+interno. dealer_gears.txt SE CONSERVA (ahi viven las marchas y las
+mejoras por nombre; RaceView las sigue aplicando).
+Nitro ya corregido (3 dic 15:11): Attack (-53,51), Absolut (-21,95),
+CCGT (-49,61), One_1 (-10,93).
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (no un
+Koenigsegg creado) y cierra el juego, para no dejar la seleccion
+apuntando a un creado que ya no estara en cars_extra.bin.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_koenigsegg.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_koenigsegg")
+EXTRA_TMP = "/tmp/cars_extra_hornear.bin"
+
+NOMBRES = ["Jesko_Attack", "Jesko_Absolut", "CCGT", "One_1"]
+IMGS = []
+for n in NOMBRES:
+    IMGS += [f"{n}.png", f"{n}_Detail.png", f"{n}_Disk.png", f"{n}_Disk_b.png"]
+
+def adb(*args):
+    r = subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+    return r
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    # Devuelve el offset donde termina el registro que empieza en o.
+    _, o = utf(d, o)          # name
+    _, o = utf(d, o)          # desc
+    o += 40                   # bloque ints
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63          # 12 floats + 63 B
+    _, o = utf(d, o)          # logo
+    _, o = utf(d, o)          # vacio
+    _, o = utf(d, o)          # vacio
+    o += 20                   # nitro + 3 floats
+    _, o = utf(d, o)          # Wheel0
+    _, o = utf(d, o)          # Wheel0
+    o += 8 + 28 + 1 + 4       # 8 B + sonido 28 B + 1 B + int final
+    return o
+
+print("== Hornear Koenigsegg (4) ==")
+# 1) respaldo de cars.bin
+bak = CARSBIN + ".antes_hornear_koenigsegg"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+
+# 2) bajar cars_extra.bin del telefono
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra = struct.unpack_from('<i', d_extra, 0)[0]
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados")
+
+# 3) parsear los registros y separar los 4 Koenigsegg de los demas
+o = 4
+registros = []  # (nombre, inicio, fin)
+for i in range(n_extra):
+    inicio = o
+    name, _ = utf(d_extra, o)
+    fin = rec_end(d_extra, o)
+    registros.append((name, inicio, fin))
+    o = fin
+if o != len(d_extra):
+    print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d_extra)}"); sys.exit(1)
+nombres_todos = [r[0] for r in registros]
+print("Creados en el telefono:", nombres_todos)
+faltan = [n for n in NOMBRES if n not in nombres_todos]
+if faltan:
+    print("ERROR: no estan en cars_extra.bin:", faltan); sys.exit(1)
+bake = [r for r in registros if r[0] in NOMBRES]
+quedan = [r for r in registros if r[0] not in NOMBRES]
+print(f"A hornear (4): {[r[0] for r in bake]}")
+print(f"Se quedan creados ({len(quedan)}): {[r[0] for r in quedan]}")
+
+# 4) respaldo del telefono (cars_extra.bin + imagenes) en trabajo/
+os.makedirs(RESPALDO, exist_ok=True)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+print("Respaldo telefono en:", RESPALDO)
+
+# 5) bajar las 16 imagenes y copiarlas a dec_totalfix
+for img in IMGS:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+# 6) hornear: anexar los 4 registros a cars.bin y subir el conteo
+d_base = open(CARSBIN, "rb").read()
+count_base = struct.unpack_from('<i', d_base, 8)[0]
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+blob = b"".join(d_extra[r[1]:r[2]] for r in bake)
+nuevo = d_base + blob
+nuevo = nuevo[:8] + struct.pack('<i', count_base + len(bake)) + nuevo[12:]
+open(CARSBIN, "wb").write(nuevo)
+for k, r in enumerate(bake):
+    print(f"  indice nuevo {count_base + k} = {r[0]}")
+print(f"HORNEADO: cars.bin ahora tiene {count_base + len(bake)} autos ({len(nuevo)} B)")
+
+# 7) reconstruir cars_extra.bin solo con los que quedan (no horneados)
+restante = b"".join(d_extra[r[1]:r[2]] for r in quedan)
+nuevo_extra = struct.pack('<i', len(quedan)) + restante
+open("/tmp/cars_extra_restante.bin", "wb").write(nuevo_extra)
+r = adb("push", "/tmp/cars_extra_restante.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo subir el cars_extra.bin restante"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print(f"Telefono: cars_extra.bin ahora tiene {len(quedan)} creados ({[r[0] for r in quedan]}) y las 16 imagenes de los Koenigsegg borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

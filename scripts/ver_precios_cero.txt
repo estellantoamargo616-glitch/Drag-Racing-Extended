@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Lista los autos de cars.bin con precio (ints[0]) en 0.
+Se corre desde la raiz del proyecto: python3 trabajo/ver_precios_cero.txt
+"""
+import struct, sys, os
+
+BIN = "dec_totalfix/assets/cars.bin"
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode("utf-16le", "replace"), a + ln
+
+def main():
+    if not os.path.exists(BIN):
+        print("ERROR: no existe", BIN); return 1
+    b = open(BIN, "rb").read()
+    count = struct.unpack_from("<i", b, 8)[0]
+    print(f"cars.bin: {count} autos")
+    p = 12
+    ceros = []
+    for i in range(count):
+        name, o = utf(b, p)
+        _, o = utf(b, o)  # desc
+        precio = struct.unpack_from("<i", b, o)[0]
+        if precio == 0:
+            ceros.append((i, name))
+        # avanzar al siguiente registro (mismo layout que listar_autos.txt)
+        o += 40
+        ng = struct.unpack_from("<i", b, o)[0]; o += 4 + 4 * ng
+        nm = struct.unpack_from("<i", b, o)[0]; o += 4 + 8 * nm
+        o += 12 * 4 + 63
+        _, o = utf(b, o)  # logo
+        _, o = utf(b, o)  # vacio 1
+        _, o = utf(b, o)  # vacio 2
+        o += 20
+        _, o = utf(b, o)  # Wheel0
+        _, o = utf(b, o)  # Wheel0
+        o += 8 + 28 + 1 + 4
+        p = o
+    if ceros:
+        print(f"CON PRECIO 0: {len(ceros)}")
+        for i, name in ceros:
+            print(f"  {i}: {name}")
+    else:
+        print("Ningun auto con precio 0. Todos tienen precio > 0.")
+    return 0
+
+sys.exit(main())

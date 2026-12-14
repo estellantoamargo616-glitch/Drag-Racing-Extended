@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DIAGNOSTICO NIVEL 1 (5 dic).
+Vuelca todos los autos de cars.bin (horneados+originales) y de
+cars_extra.bin (creados, del telefono por adb) con los campos que
+mandan en la potencia/nivel: peso, marchas, puntos de curva y maxY
+de la curva (el pico de potencia real del auto).
+Un auto con maxY muy bajo (p.ej. 38 en vez de 380, o 72 en vez de
+720) es el bug de factor 10: el juego lo ve flojisimo y lo pone
+en nivel 1, y los sliders no lo mueven.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/diagnostico_nivel1.txt
+"""
+import struct, subprocess, sys, os
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def parse(d, start, count):
+    """Parsea count registros desde start. Devuelve lista de dicts."""
+    out = []
+    o = start
+    for i in range(count):
+        name, o2 = utf(d, o)
+        _, o2 = utf(d, o2)
+        # bloque 40 B: ints[0..9]; ints[8] = peso kg
+        ints = struct.unpack_from('<10i', d, o2)
+        peso = ints[8]
+        clase = ints[6]
+        o2 += 40
+        ng = struct.unpack_from('<i', d, o2)[0]; o2 += 4 + 4 * ng
+        nm = struct.unpack_from('<i', d, o2)[0]; o2 += 4
+        ys = []
+        for _ in range(nm):
+            x, y = struct.unpack_from('<ii', d, o2)
+            ys.append(y)
+            o2 += 8
+        maxy = max(ys) if ys else 0
+        out.append(dict(idx=i, name=name, peso=peso, clase=clase,
+                        marchas=ng, puntos=nm, maxy=maxy, ys=ys))
+        # resto del registro
+        o2 += 12 * 4 + 63
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        o2 += 20
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        o2 += 8 + 28 + 1 + 4
+        o = o2
+    return out
+
+def volcar(titulo, autos):
+    print(f"== {titulo} ({len(autos)} autos) ==")
+    print(f"{'idx':>4}  {'nombre':<28} {'peso':>6} {'march':>5} {'pts':>4} {'maxY':>6}  nota")
+    for a in sorted(autos, key=lambda x: x['maxy']):
+        nota = ""
+        if a['maxy'] < 100:
+            nota = "<-- SOSPECHOSO (maxY < 100)"
+        elif a['maxy'] < 200:
+            nota = "<-- revisar"
+        print(f"{a['idx']:>4}  {a['name']:<28} {a['peso']:>6} {a['marchas']:>5} {a['puntos']:>4} {a['maxy']:>6}  {nota}")
+    print()
+
+# --- cars.bin (dec_totalfix) ---
+d = open("dec_totalfix/assets/cars.bin", "rb").read()
+n = struct.unpack_from('<i', d, 8)[0]
+autos = parse(d, 12, n)
+volcar("cars.bin (originales + horneados)", autos)
+
+# --- cars_extra.bin (telefono, creados) ---
+tmp = "/tmp/cars_extra_diag.bin"
+r = subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", tmp],
+                   capture_output=True, text=True)
+if r.returncode == 0 and os.path.exists(tmp):
+    e = open(tmp, "rb").read()
+    if len(e) >= 4:
+        ne = struct.unpack_from('<i', e, 0)[0]
+        autos_e = parse(e, 4, ne)
+        volcar("cars_extra.bin (creados, telefono)", autos_e)
+    else:
+        print("cars_extra.bin vacio o ilegible.")
+else:
+    print("No se pudo bajar cars_extra.bin del telefono (¿sin creados?).")
+    print((r.stderr or r.stdout or "").strip())

@@ -1,0 +1,123 @@
+#!/bin/bash
+# Calibracion masiva de nitros CORREGIDA — TotalFix, 114 autos (Offset 4,0)
+# Los valores anteriores se habian calculado con el offset malo (37,11);
+# aqui van corregidos restando (33,11) para volver al offset bueno (4,0).
+# Aplica los nitros calibrados a dec_totalfix/assets/cars.bin.
+# fijar_nitro_totalfix.txt hace respaldo (.antes_nitro) antes de tocar nada.
+# Uso: bash trabajo/calibrar_nitros_totalfix.txt
+cd "$HOME/4-proyecto drag racing/trabajo" || exit 1
+python3 fijar_nitro_totalfix.txt \
+  "BMW_M3:-60:81" \
+  "MB_CLS_63:-60:97" \
+  "Ford_Mustang_429:-62:58" \
+  "Hummer H3 Alpha:-64:98" \
+  "Thor:208:17" \
+  "Infiniti QX56:-63:96" \
+  "Audi Q7:-63:108" \
+  "Lexus LX570:-60:97" \
+  "Hummer H3 Beta:-61:105" \
+  "4Racer:-55:96" \
+  "Godzilla:-37:122" \
+  "Taiga:-32:127" \
+  "Nissan_Skyline:-64:67" \
+  "VUHL_05:-43:77" \
+  "Mastretta_MXT:-54:70" \
+  "MonteCarlo_SS_MX:-58:92" \
+  "Golf_GTI_24:-57:91" \
+  "Lamborghini_Gallardo:-64:76" \
+  "Alfa_Romeo_8C:-64:71" \
+  "Aston_Martin_One_77:-64:65" \
+  "BMW_M6:-60:87" \
+  "Brabus_700_Biturbo:-57:87" \
+  "Callaway_C16:-65:55" \
+  "Ferrari_599_GTO:-60:89" \
+  "Ferrari_599_Novitec_Rosso:-59:88" \
+  "Porsche_911:-59:91" \
+  "Audi_R8_V10_MTM_Biturbo:-65:70" \
+  "Gumpert_Apollo_Sport:-52:48" \
+  "Ford_GT:-64:38" \
+  "Ford_RS200_Evolution:-59:64" \
+  "Mercedes_Benz_SLR_McLaren_Hamann:150:107" \
+  "Koenigsegg_Agera_R:-61:43" \
+  "Maserati_MC12_Corsa:-59:68" \
+  "SSC_Ultimate_Aero_TT:-63:60" \
+  "Bugatti_Veyron:-64:64" \
+  "Enzo_Ferrari:-59:83" \
+  "Toyota_Supra:-64:79" \
+  "Saleen_S7:-63:69" \
+  "Viper_SRT_10:44:88" \
+  "Hennessey_Venom_GT:-58:45" \
+  "Nissan_GTR:-61:78" \
+  "Audi_RS6:-53:95" \
+  "Lancer_Evo_X:-59:88" \
+  "Bugatti_Veyron_16_SS:-61:57" \
+  "Carrera_GT:-64:62" \
+  "Honda_NSX_Type_R:-64:63" \
+  "BMW_E36:-62:71" \
+  "Lotus_Elise_111s:-59:78" \
+  "Shelby_GT500:-60:88" \
+  "Honda_Integra:-64:80" \
+  "Impreza_P1:-64:74" \
+  "Mustang_Cobra:47:102" \
+  "Corvette_ZR1:-65:54" \
+  "Honda_S2000:-61:80" \
+  "Zonda_R:-49:53" \
+  "Dodge_Charger:-60:89" \
+  "Dodge_SRT:-63:83" \
+  "Lamborghini_Murcielago:-58:51" \
+  "Dodge_Challenger_440:-61:63" \
+  "9ff_GT9:47:105" \
+  "Pontiac_Firebird:-62:72" \
+  "Camaro_ZL1:-52:75" \
+  "McLaren_F1:-49:63" \
+  "Ferrari_FXX:-64:77" \
+  "Pontiac_GTO:-63:89" \
+  "Tuatara:-63:58" \
+  "Saleen_S5S:-65:68" \
+  "Mazda_RX7:-59:74" \
+  "Nissan_370Z:-58:84" \
+  "Renault_Clio:-65:77" \
+  "Nissan_370Z_Nismo:-57:85" \
+  "BMW_M5_E60:-60:93" \
+  "Mazda_MX5:-57:74" \
+  "BMW_Z4_M:-58:81" \
+  "CCX_Xmas:-64:53" \
+  "Camaro_SS:-62:80" \
+  "Scirocco:-57:89" \
+  "Camaro_Challenge:-60:83" \
+  "VW_R50:-60:110" \
+  "xkrsp:-62:77" \
+  "Mazda_RX8:-63:77" \
+  "XJ220:-52:95" \
+  "Nissan_Silvia:-59:79" \
+  "BMW_M4:-63:82" \
+  "Firestarter:114:159" \
+  "bmw_135i:-63:80" \
+  "BMW X5M:-65:92" \
+  "Dodge RAM SRT:-60:110" \
+  "Ford Explorer Sport:-58:110" \
+  "Ford F250 Super-Duty:-40:96" \
+  "Ford F150 SVT Raptor:-33:109" \
+  "Alfa_Romeo_GT:-59:97" \
+  "GMC Yukon Denali:-62:98" \
+  "Infinity FX50:-58:100" \
+  "Nissan Patrol Y62:-62:106" \
+  "Nissan Patrol Firetruck FH60:-65:131" \
+  "Chevrolet Suburban Pickup (1955):-61:106" \
+  "Range Rover Sport Supercharged:-64:86" \
+  "TAZ Hunter:-54:112" \
+  "Bowler Nemesis:-60:87" \
+  "Chevrolet Morrison 1950:-62:96" \
+  "GMC Syclone:-64:85" \
+  "Golf_GTI:-62:96" \
+  "Monster Truck:-65:84" \
+  "Dummy:-63:106" \
+  "Range Rover Evoque:-63:82" \
+  "Land Rover Defender:-52:106" \
+  "Halloween:-63:87" \
+  "Chevrolet Silverado:-64:88" \
+  "Chevrolet Tahoe:-63:106" \
+  "Cashplay:-63:102" \
+  "Daycab:208:16" \
+  "Peterbilt:121:29" \
+  "Toyota Sequoia:-63:106"

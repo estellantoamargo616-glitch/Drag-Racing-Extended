@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH PUNTERO DESVIO 50 — el editor guarda el nitro 50 px a la derecha (3 dic).
+Evidencia: Melissa borro el Clubsport y lo creo otra vez. En el editor
+puso la flama JUSTO en el escape y el editor guardo nitro (-11, 94),
+pero en carrera el nitro correcto es (-61, 93). O sea, el editor
+guarda el nitroX 50 px a la derecha de donde debe.
+La Y esta bien (94 vs 93, 1 px). Solo el X esta desviado +50.
+Correccion: restar 50 al X en el editor, manteniendo la consistencia
+flameL/setFlame (si no, la flama se dibujaria en otro lado):
+  flameL(): nitroX - 4  ->  nitroX + 46   (la flama se dibuja 50 mas a la izq.)
+  setFlame(): nitroX = l + 4  ->  nitroX = l - 46
+  (flameT y nitroY NO se tocan.)
+Se hace por constantes dentro de cada metodo.
+  flameL: el +4.0f (0x40800000) pasa a +54.0f (0x42580000):
+          -8 + 54 = +46.
+  setFlame: el +4.0f (0x40800000) pasa a -46.0f (0xC2380000).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_puntero_desvio50.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Prueba: crea un auto nuevo, pon la flama en el escape en el editor y
+verifica que el nitro guardado ya caiga bien en carrera sin corregir
+a mano. El Clubsport ya quedo en (-61, 93) a mano; este parche es para
+que los PROXIMOS no salgan desviados.
+"""
+import os, re, shutil, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_desvio50"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+if "desvio50" in txt:
+    print("ERROR: el desvio 50 ya está aplicado"); sys.exit(1)
+if not os.path.exists(BAK):
+    shutil.copy2(P, BAK)
+    print("Respaldo:", BAK)
+
+def metodo(txt, nombre):
+    m = re.search(
+        r"(\.method[^\n]*\b" + re.escape(nombre) + r"\b[^\n]*\n)"
+        r"(.*?)"
+        r"(\.end method)",
+        txt, re.S)
+    return m
+
+def reemplazar_metodo(txt, nombre, fn):
+    m = metodo(txt, nombre)
+    if not m:
+        print(f"ERROR: no se halló el método {nombre}"); sys.exit(1)
+    head, body, tail = m.group(1), m.group(2), m.group(3)
+    nuevo_body, n = fn(body)
+    if n == 0:
+        print(f"ERROR: no se halló el patrón a cambiar dentro de {nombre}")
+        print("Cuerpo actual:")
+        print(body[:600])
+        sys.exit(1)
+    return txt[:m.start()] + head + nuevo_body + tail + txt[m.end():], n
+
+# ---------- 1) flameL(): (nitroX - 4) -> (nitroX + 46) ----------
+# Cambiar el +4.0f (0x40800000) por +54.0f (0x42580000): -8 + 54 = +46.
+def fix_flameL(body):
+    b2, n = re.subn(r"0x40800000", "0x42580000", body, count=1)
+    return b2, n
+txt, n = reemplazar_metodo(txt, "flameL", fix_flameL)
+print("OK [1/2] flameL(): nitroX - 4  ->  nitroX + 46")
+
+# ---------- 2) setFlame(): nitroX = l + 4 -> nitroX = l - 46 ----------
+# Cambiar el +4.0f (0x40800000) por -46.0f (0xC2380000).
+def fix_setFlame(body):
+    b2, n = re.subn(r"0x40800000", "0xC2380000", body, count=1)
+    return b2, n
+txt, n = reemplazar_metodo(txt, "setFlame", fix_setFlame)
+print("OK [2/2] setFlame(): nitroX = l - 46")
+
+txt = "# desvio50: el editor guardaba el nitroX 50 px a la derecha (3 dic)\n" + txt
+
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt)
+print("PARCHE DESVIO 50 APLICADO en", P)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Prueba: crea un auto nuevo y pon la flama en el escape — el nitro")
+print("guardado ya debe caer bien en carrera sin corregir a mano.")

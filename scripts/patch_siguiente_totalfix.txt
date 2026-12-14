@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH SIGUIENTE TOTALFIX — PendingIntent sin FLAG_IMMUTABLE en
+StarterPackManager.setNotification (linea 260 del Java).
+PROBLEMA: a veces se queda pegado en el boton SIGUIENTE al terminar
+la carrera. Logcat 3 dic 14:33 lo atrapo:
+  onRaceFinished -> onRaceLost -> activateSPOffer -> setNotification
+  IllegalArgumentException: Targeting S+ (31+) requires FLAG_IMMUTABLE
+  or FLAG_MUTABLE when creating a PendingIntent.
+Pasa solo cuando se PIERDE la carrera y se activa la oferta del
+starter pack — por eso es "a veces".
+El parche (0x8000000 -> 0xa000000) se aplico en ext10 el 1 dic, pero
+NUNCA en TotalFix (dec_totalfix). Aqui se aplica.
+SOLUCIÓN: en setNotification, el getBroadcast usa v5 = 0x8000000
+(FLAG_UPDATE_CURRENT). Se cambia a 0xa000000 (UPDATE_CURRENT |
+FLAG_IMMUTABLE). Solo se toca el v5 de la linea 629 (el del
+setNotification); el v2 de la linea 522 es otro PendingIntent y no
+se toca.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_siguiente_totalfix.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Prueba: perder varias carreras hasta que salga la oferta y picar
+SIGUIENTE; ya no debe atorarse.
+"""
+import os, sys, shutil
+
+F = "dec_totalfix/smali_classes2/com/creativemobile/engine/game/starterpack/StarterPackManager.smali"
+if not os.path.exists(F):
+    print("ERROR: no está", F); sys.exit(1)
+
+with open(F, encoding="utf-8") as f:
+    lines = f.readlines()
+
+# Respaldo
+bak = F + ".antes_siguiente"
+if not os.path.exists(bak):
+    shutil.copy2(F, bak)
+    print("  respaldo:", bak)
+
+# La linea 629 (indice 628) es el v5 del setNotification.
+# Se verifica que sea la correcta antes de tocarla.
+idx = 628
+if "const/high16 v5, 0x8000000" not in lines[idx]:
+    print("ERROR: la linea 629 no es el const/high16 v5, 0x8000000")
+    print("  linea 629 actual:", lines[idx].rstrip())
+    sys.exit(1)
+# Verifica que en las siguientes lineas venga el getBroadcast (el del
+# setNotification). Hay una linea en blanco entre el const y el invoke.
+found = False
+for j in range(idx + 1, min(idx + 5, len(lines))):
+    if "PendingIntent;->getBroadcast" in lines[j]:
+        found = True
+        break
+if not found:
+    print("ERROR: no viene el getBroadcast despues de la linea 629")
+    print("  lineas 630-633:", "".join(lines[idx+1:idx+4]))
+    sys.exit(1)
+
+if "0xa000000" in lines[idx]:
+    print("  ya estaba aplicado (se salta)")
+    sys.exit(0)
+
+lines[idx] = lines[idx].replace("0x8000000", "0xa000000")
+with open(F, "w", encoding="utf-8") as f:
+    f.writelines(lines)
+print("  OK [setNotification v5: 0x8000000 -> 0xa000000]")
+print("PATCH SIGUIENTE TOTALFIX LISTO.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

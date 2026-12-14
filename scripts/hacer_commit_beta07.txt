@@ -1,0 +1,88 @@
+#!/bin/bash
+# Commit beta 0.7 (4 dic).
+# Respalda el estado actual (TotalFix estable, 129 autos) en
+# respaldo/beta-0.7/:
+#  - el APK construido (Drag Racing Extended beta 0.7.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta07.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-0.7"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 0.7 =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 0.7.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 0.7.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 0.7 (4 dic 2026) - TotalFix estable, 129 autos.
+Base: beta RegeraFix + Jesko a 9 marchas + generador de 1 a 10.
+
+1) JESKO A 9 MARCHAS (11:26-11:34).
+   - Los dos Jesko tenian 7 marchas (3.0 -> 0.6452), no 8.
+     Se partio ese mismo rango en 9 con la interpolacion
+     geometrica del builder: 3, 2.4756708, 2.042982, 1.6859169,
+     1.3912584, 1.1480993, 0.9474386, 0.7818487, 0.6452. Misma
+     1a y misma 9a, solo mas cerradas.
+   - Cambiado en los DOS lados (la linea guardada manda):
+     cars.bin 55,066 -> 55,082 B, Jesko_Attack [112] y
+     Jesko_Absolut [113] nGear 7 -> 9; dealer_gears.txt con
+     la misma final 3.4444. #nitro y #mejoras sin tocar.
+   - Respaldos cars.bin.antes_jesko_9marchas +
+     dealer_gears.txt.antes_jesko_9marchas.
+   - Las relaciones LST reales (4.72, 3.6441, 2.8744, 2.25,
+     1.7371, 1.3702, 1.0783, 0.8325, 0.6566) quedaron como
+     referencia; Melissa prefirio partir el rango que ya
+     existia.
+
+2) EXTENSION DEL GENERADOR A 1-10 MARCHAS (11:36-11:46).
+   - Antes solo dejaba de 3 a 8. Ahora de 1 (direct drive,
+     como el Regera) a 10 (LST del Jesko y futuros trailers).
+   - 4 cambios (patch_marchas_1a10.txt):
+     * etiqueta "Marchas (3 - 8)" -> "Marchas (1 - 10)"
+       en CarForm.smali:1890.
+     * validacion CarForm$5.smali (v11, :cond_17) min 3 -> 1,
+       max 8 -> 10.
+     * validacion CarBuilder.smali (v1, :cond_b) min 3 -> 1,
+       max 8 -> 10.
+     * GUARDA 1 marcha en el bucle del builder: con 1 marcha
+       la interpolacion i/(marchas-1) es 0/0 = NaN y la
+       relacion saldria NaN. Si marchas-1 es 0 se usa 1, el
+       exponente queda 0, pow = 1 y la marcha queda en g1.
+   - Respaldos .antes_marchas1a10. El GenTuner es dinamico y
+     la carrera recibe las marchas por DealerGears.applyToCar,
+     asi que 1 y 10 marchas funcionan sin mas cambios.
+
+3) LO QUE YA TRAIA LA BETA RegeraFix (11:25).
+   - Regera horneado (129 autos, indice 128): 128 NO es el
+     tope (hipotesis de Melissa confirmada en juego).
+   - Regera a 1 marcha (direct drive, final 0.91 = total
+     2.73 real) + parche GenTuner para 1 marcha.
+   - Tuner: marchas y final ahora si se reflejan en carrera
+     (patch_raceview_marchas.txt: DealerGears.applyToCar).
+   - Bug nitro del Regera resuelto: Regera#nitro:0 dividia
+     entre cero en Car.getPowerBonus() y la potencia se iba
+     al infinito; fix Regera#nitro:3000.
+   - Guarda nitro: Car.getPowerBonus() ya no divide entre
+     cero (nitroTime 0 -> 3000 ms) y DealerGears.setNitro no
+     guarda menos de 1000 ms. Va DENTRO del APK, sobrevive
+     a desinstalar y reinstalar.
+
+4) NO SE HACE: records mundiales.
+   - El arreglo es [2][2][10][120] y los horneados con
+     indice >= 120 tiran una excepcion atrapada al final de
+     cada carrera. Es el chequeo del marcador online
+     (RacingApi.checkIsNewRecord), el servidor esta muerto
+     y no se usa. Solo ensucia el log.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 0.7 LISTO en $RESPALDO"
+ls -la "$RESPALDO"

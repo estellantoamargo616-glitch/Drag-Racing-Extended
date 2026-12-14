@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PROBAR -> GenTuner para autos generados (2 dic, v2).
+Parchea CarLotView$6.click() (botón PROBAR/MEJORAS del concesionario):
+si el auto seleccionado es GENERADO (nombre en cars_extra.bin),
+abre GenTuner.show() y NO lanza la carrera de prueba.
+Si es ORIGINAL, hace lo de siempre (carrera de prueba).
+v2: GenTuner.show() toma un Context (no Activity), porque el Context
+de ViewListener.getContext() NO siempre es una Activity y el check-cast
+reventaba y caía a la carrera de prueba.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_probar_tuner.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+Respaldo: CarLotView$6.smali.antes_probar
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView$6.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+
+# --- v1 -> v2: quitar el check-cast a Activity y pasar el Context directo ---
+VIEJO = """    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    check-cast v3, Landroid/app/Activity;
+
+    invoke-static {v3, v0, v1}, Lcom/mod/GenTuner;->show(Landroid/app/Activity;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V"""
+NUEVO = """    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    invoke-static {v3, v0, v1}, Lcom/mod/GenTuner;->show(Landroid/content/Context;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V"""
+if VIEJO in s:
+    if not os.path.exists(P + ".antes_probar"):
+        shutil.copy2(P, P + ".antes_probar")
+    s = s.replace(VIEJO, NUEVO, 1)
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(s)
+    print("OK [CarLotView$6 -> v2 Context, sin check-cast]")
+    print("LISTO. Marca: cond_probar_tuner2")
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    sys.exit(0)
+
+if "isGenerated" in s:
+    print("Ya aplicado en v2 (isGenerated + Context). Nada que hacer.")
+    sys.exit(0)
+
+shutil.copy2(P, P + ".antes_probar")
+
+ANCLA = """.method public click()V
+    .locals 7
+
+    .line 460
+"""
+
+NUEVO_CLICK = """.method public click()V
+    .locals 7
+    .catch Ljava/lang/Exception; {:try_tuner .. :try_tuner_end} :catch_tuner
+
+    # --- TUNER GENERADOS: si el auto es generado, abrir GenTuner ---
+    iget-object v0, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v0}, Lcom/creativemobile/engine/view/CarLotView;->access$200(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/game/Car;
+
+    move-result-object v0
+
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v1}, Lcom/mod/DealerGears;->isGenerated(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_probar
+
+    :try_tuner
+    iget-object v3, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v3}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v3
+
+    sput-object v3, Lcom/mod/GenTuner;->tunerListener:Lcom/creativemobile/engine/ViewListener;
+
+    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    invoke-static {v3, v0, v1}, Lcom/mod/GenTuner;->show(Landroid/content/Context;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V
+    :try_tuner_end
+
+    return-void
+
+    :catch_tuner
+    move-exception v3
+
+    goto :orig_probar
+
+    :orig_probar
+
+    .line 460
+"""
+
+if ANCLA not in s:
+    print("ERROR: no encontré el inicio de click() (ancla). Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(ANCLA, NUEVO_CLICK, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [CarLotView$6 -> PROBAR abre GenTuner si es generado]")
+print("LISTO. Marca: cond_probar_tuner")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

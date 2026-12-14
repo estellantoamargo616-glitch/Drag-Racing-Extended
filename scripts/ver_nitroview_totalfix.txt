@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+VER NITROVIEW TOTALFIX — diagnóstico (2 dic).
+Muestra el onDraw y el onTouchEvent del NitroView actual en TotalFix,
+para ver dónde está la cruz (si marca la esquina o la base) y parchearla.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/ver_nitroview_totalfix.txt
+"""
+import os, re, glob
+
+cands = glob.glob("dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali")
+if not cands:
+    cands = glob.glob("dec_totalfix/**/WheelPicker$NitroView.smali", recursive=True)
+if not cands:
+    print("ERROR: no se halló WheelPicker$NitroView.smali")
+    print("Buscando WheelPicker*:")
+    for f in glob.glob("dec_totalfix/**/WheelPicker*.smali", recursive=True):
+        print(" -", f)
+    raise SystemExit(1)
+
+P = cands[0]
+print("Archivo:", P)
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+
+print("\n=== onDraw (la cruz) ===")
+m = re.search(r"\.method[^\n]*\bonDraw\(Landroid/graphics/Canvas;\)V(.*?)\.end method", txt, re.S)
+if m:
+    print(m.group(1)[:3000])
+else:
+    print("no se halló onDraw")
+
+print("\n=== onTouchEvent (el toque) ===")
+m2 = re.search(r"\.method[^\n]*\bonTouchEvent\(Landroid/view/MotionEvent;\)Z(.*?)\.end method", txt, re.S)
+if m2:
+    print(m2.group(1)[:3000])
+else:
+    print("no se halló onTouchEvent")

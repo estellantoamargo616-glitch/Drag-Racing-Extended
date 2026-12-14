@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH CREATOR CALLBACK — actualiza el onDone del Creator$6 al callback
+nuevo del WheelPicker mejorado (3 dic).
+PROBLEMA: al darle Aceptar en el WheelPicker el juego se rompe.
+Causa: el WheelPicker nuevo llama a onDone con 9 datos
+(photo, rear, front, wheelY, rimR, rimF, nitroX, nitroY, lockedRim),
+pero el Creator$6.onDone solo tiene 7
+(photo, rear, front, wheelY, rimR, nitroX, nitroY) -> NoSuchMethodError.
+SOLUCIÓN: cambiar la firma de onDone a 9 datos y ajustar los
+registros (nitroX pasa de p10 a p12, nitroY de p11 a p13); se llama
+al CarForm.show de 8 datos (act, photo, rear, front, wheelY, rimR,
+nitroX, nitroY). NOTA: el rimF y el lockedRim NO se pasan al
+CarForm.show (no los acepta); el auto se crea con el rin normal.
+El paso de rimF/lockedRim al crear el auto se hace en un parche
+aparte, una vez que el flujo ya no se rompa.
+También aplica lo mismo al comparador si usa el mismo callback
+(SizeCompare llama a CarForm.show directo, se revisa aparte).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_creator_callback.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+P = os.path.join(BASE, "Creator$6.smali")
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def rep_once(path, old, new, tag):
+    s = read(path)
+    n = s.count(old)
+    if n != 1:
+        print("ERROR [%s]: ancla aparece %d veces (se esperaba 1) en %s" % (tag, n, path))
+        sys.exit(1)
+    write(path, s.replace(old, new, 1))
+    print("  OK [%s]" % tag)
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+bak = P + ".antes_callback"
+if not os.path.exists(bak):
+    shutil.copy2(P, bak)
+    print("  respaldo:", bak)
+
+# 1) Firma de onDone: de 7 datos a 9 datos
+# OJO: son 5 doubles (rear, front, wheelY, rimR, rimF), NO 6.
+# La firma correcta es (String,DDDDD,II,String).
+rep_once(P,
+    ".method public onDone(Ljava/lang/String;DDDDII)V",
+    ".method public onDone(Ljava/lang/String;DDDDDIILjava/lang/String;)V",
+    "firma-onDone-9")
+# 2) nitroX: p10 -> p12 ; nitroY: p11 -> p13
+rep_once(P,
+    "    move/from16 v11, p10\n\n    move/from16 v12, p11\n",
+    "    move/from16 v11, p12\n\n    move/from16 v12, p13\n",
+    "nitro-p12-p13")
+print("LISTO. Creator$6.onDone ahora recibe los 9 datos del WheelPicker nuevo")
+print("y llama a CarForm.show(act, photo, rear, front, wheelY, rimR, nitroX, nitroY).")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""EDITOR VISUAL DE NITRO v15 TotalFix (una sola flama).
+Rehace el editor desde la pagina web, con MEDIDAS CONTENIDAS:
+- Lee dec_totalfix/assets/cars.bin (autos base, nitro actual).
+- v8: TAMBIEN lee los CREADOS del telefono (/sdcard/addcars/cars_extra.bin)
+  y los mete en la lista con [CREADO], con su _Detail.png bajado a
+  trabajo/creados_png/. Asi el GTI y el Monte Carlo ya salen sin
+  tener que hornearlos primero ni cargarlos a mano.
+- Muestra el _Detail.png de cada auto en su LIENZO REAL (el tamano
+  medido del archivo, no al tanteo) y dibuja encima la CAJA DE
+  CONTENIDO (bbox alfa>10) en verde, para ver el auto real dentro
+  del lienzo y donde cae el escape.
+- La flama usa el mismo anclaje que el juego y que el editor de PC
+  (translate 5%,-25% + Offset X +4): su esquina superior izquierda
+  queda en (nitroX - 0.65, nitroY - 5.5). La cruz N marca la BASE
+  de la flama (el extremo que toca el escape), como en el puntero
+  corregido del juego.
+- CREADOS: ademas del listado automatico, el boton "Cargar _Detail.png
+  de un creado" sigue disponible para cargar uno a mano.
+Uso: python3 editor_nitro_totalfix.txt
+- Genera editor_nitro_totalfix.html en trabajo/. Abrelo en el navegador.
+- Elige un auto, arrastra la flama (o haz clic) hasta el escape.
+- Pulsa Guardar por cada auto y luego Exportar.
+"""
+import struct, os, sys, json, shutil, subprocess
+from PIL import Image
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))  # trabajo/
+PROYECTO = os.path.dirname(SCRIPT_DIR)  # la raiz del proyecto (dec_totalfix vive ahi, no en trabajo/)
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+OUT = os.path.join(SCRIPT_DIR, "editor_nitro_totalfix.html")
+# En el HTML (que vive en trabajo/) las imagenes se referencian
+# con ../dec_totalfix/... porque dec_totalfix esta en la raiz.
+
+class R:
+    def __init__(s, d, o=0): s.d = d; s.o = o
+    def skip(s, n): s.o += n
+    def int(s):
+        v = struct.unpack_from('<i', s.d, s.o)[0]; s.o += 4; return v
+    def utf(s):
+        n = (s.d[s.o] << 8) | s.d[s.o + 1]
+        a = s.o + 2; s.o = a + n
+        return s.d[a:a + n].decode('utf-16le', 'replace'), a - 2, s.o
+
+def rec(r):
+    st = r.o
+    name, _, _ = r.utf()
+    desc, _, _ = r.utf()
+    price = r.int()
+    r.skip(5 * 4)
+    r.skip(4)
+    r.skip(4)
+    weight = r.int()
+    r.skip(4)
+    n = r.int(); r.skip(4 * n)
+    m = r.int(); r.skip(8 * m)
+    r.skip(15 * 4 + 3 + 6 * 4 + 6 * 4)
+    logo, ls, le = r.utf()
+    r.utf(); r.utf()
+    nx = r.int()
+    ny = r.int()
+    r.skip(12)
+    r.utf(); r.utf()
+    r.skip(8 + 28 + 1 + 4)
+    return dict(name=name, desc=desc, nitro=(nx, ny))
+
+d = open(CARSBIN, "rb").read()
+r = R(d)
+h = [r.int(), r.int(), r.int()]
+cars = []
+sin_img = 0
+for i in range(h[2]):
+    c = rec(r)
+    img = None
+    w = 0; hh = 0
+    for cand in (c["name"] + "_Detail.png", c["name"] + ".png"):
+        p = os.path.join(IMGDIR, cand)
+        if os.path.exists(p):
+            im = Image.open(p)
+            w, hh = im.size
+            img = "../dec_totalfix/assets/graphics/cars/" + cand
+            break
+    if img is None:
+        sin_img += 1
+    cars.append(dict(idx=i, name=c["name"], desc=c["desc"],
+                     nx=c["nitro"][0], ny=c["nitro"][1], img=img, w=w, h=hh,
+                     creado=False))
+print(f"autos base: {len(cars)} | sin imagen: {sin_img}")
+
+# --- Creados del telefono (cars_extra.bin) — v8 ---
+# Los mete en la lista con [CREADO] y su _Detail.png bajado a
+# trabajo/creados_png/, para que el GTI y el Monte Carlo ya salgan
+# sin hornearlos primero. Si no hay telefono o no hay creados, solo
+# quedan los base y el editor sigue funcionando.
+CREADOS_DIR = os.path.join(SCRIPT_DIR, "creados_png")
+os.makedirs(CREADOS_DIR, exist_ok=True)
+try:
+    subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", "/tmp/cars_extra_editor.bin"],
+                   check=True, capture_output=True)
+    d2 = open("/tmp/cars_extra_editor.bin", "rb").read()
+    n2 = struct.unpack_from('<i', d2, 0)[0]
+    r2 = R(d2, 4)
+    n_creados = 0
+    for i in range(n2):
+        c = rec(r2)
+        img = None
+        w = 0; hh = 0
+        for cand in (c["name"] + "_Detail.png", c["name"] + ".png"):
+            tmp = os.path.join("/tmp", cand)
+            rr = subprocess.run(["adb", "pull", "/sdcard/addcars/assets/" + cand, tmp],
+                                capture_output=True)
+            if rr.returncode == 0 and os.path.exists(tmp):
+                dest = os.path.join(CREADOS_DIR, cand)
+                shutil.copy2(tmp, dest)
+                im = Image.open(dest)
+                w, hh = im.size
+                img = "creados_png/" + cand
+                break
+        if img is None:
+            sin_img += 1
+        cars.append(dict(idx=len(cars), name=c["name"], desc=c["desc"],
+                         nx=c["nitro"][0], ny=c["nitro"][1], img=img, w=w, h=hh,
+                         creado=True))
+        n_creados += 1
+    print(f"creados del telefono: {n_creados}")
+except Exception as e:
+    print("sin creados (no se pudo leer cars_extra.bin del telefono):", e)
+print(f"autos totales en el editor: {len(cars)} | sin imagen: {sin_img}")
+
+data = json.dumps(cars, ensure_ascii=True).replace("</", "<\\/")
+
+HTML = """<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<title>Editor de Nitro v15 - TotalFix (medidas contenidas)</title>
+<style>
+body{font-family:system-ui,Arial,sans-serif;margin:0;background:#111;color:#eee}
+#wrap{display:flex;height:100vh}
+#lista{flex:0 0 300px;min-width:300px;max-width:300px;overflow:auto;background:#1a1a1a;padding:10px;border-right:1px solid #333}
+#lista input{width:100%;padding:8px;margin-bottom:8px;background:#222;color:#eee;border:1px solid #444;border-radius:6px}
+.car{padding:7px 9px;border-radius:6px;cursor:pointer;margin-bottom:2px;font-size:13px}
+.car:hover{background:#2a2a2a}
+.car.sel{background:#2456a6}
+.car .pend{color:#f0b429}
+#main{flex:1;overflow:auto;padding:16px}
+#stage{position:relative;display:inline-block;border:1px solid #444;background:#222;transform-origin:0 0}
+#stage img.carimg{display:block}
+#bbox{position:absolute;border:2px solid #00ff66;pointer-events:none;display:none}
+#bbox span{position:absolute;top:-18px;left:0;background:#00ff66;color:#000;font-size:11px;padding:1px 4px;white-space:nowrap}
+#mark{position:absolute;cursor:grab;user-select:none;touch-action:none;transform:translate(5%,-25%)}
+#mark .flameCrop{width:67px;height:22px;overflow:hidden}
+#mark .flameCrop img{display:block;width:67px;height:88px;pointer-events:none}
+#mark:active{cursor:grabbing}
+#baseMark{position:absolute;width:0;height:0;pointer-events:none;display:none}
+#baseMark:before,#baseMark:after{content:'';position:absolute;background:#fff}
+#baseMark:before{left:-8px;top:-1px;width:16px;height:2px}
+#baseMark:after{left:-1px;top:-8px;width:2px;height:16px}
+#baseMark b{position:absolute;left:10px;top:-10px;color:#fff;font-size:14px}
+button{padding:9px 16px;margin:6px 6px 6px 0;border:0;border-radius:6px;cursor:pointer;font-size:14px}
+#bSave{background:#2e9e4f;color:#fff}
+#bExp{background:#2456a6;color:#fff}
+#bClr{background:#555;color:#fff}
+.zbtn{background:#333;color:#eee;padding:6px 12px}
+input.num{width:70px;padding:6px;background:#222;color:#eee;border:1px solid #444;border-radius:6px}
+#corr{white-space:pre-wrap;background:#1a1a1a;border:1px solid #333;border-radius:6px;padding:10px;font-size:13px}
+#cmd{width:100%;height:110px;background:#1a1a1a;color:#8fd48f;border:1px solid #333;border-radius:6px;padding:8px}
+small{color:#aaa}
+</style>
+<script>
+// Si algo del JS falla (por ejemplo el JSON de autos), mostrar el error
+// en la pagina para no quedarse con la lista vacia sin saber por que.
+window.addEventListener('error', function(e){
+  var d = document.getElementById('jserr');
+  if(d){ d.style.display='block'; d.textContent = 'Error JS: ' + (e.message||e.error||'desconocido'); }
+});
+</script></head><body>
+<div id="wrap">
+ <div id="lista">
+  <input id="q" placeholder="Buscar auto..." oninput="filtrar()">
+  <div id="cars"></div>
+ </div>
+ <div id="main">
+  <div id="jserr" style="display:none;background:#7a1f1f;color:#fff;padding:10px;border-radius:6px;margin-bottom:10px"></div>
+  <h2 id="titulo">Elige un auto</h2>
+  <div id="info"></div>
+  <p><button class="zbtn" onclick="document.getElementById('fileCreado').click()">Cargar _Detail.png de un creado</button>
+  <input type="file" id="fileCreado" accept="image/png" style="display:none" onchange="cargarCreado(this)">
+  <small>para un auto generado: elige su _Detail.png de /sdcard/addcars/assets/ y ponle el nitro; se exporta con fijar_nitro_creado.</small></p>
+  <div id="stage" style="display:none">
+   <img class="carimg" id="img" alt="">
+   <div id="bbox"><span id="bboxLab"></span></div>
+   <div id="mark" title="Arrastra la flama hasta el escape"><div class="flameCrop"><img id="flame" src="../dec_totalfix/assets/graphics/nitro.png" alt="flama"></div></div>
+   <div id="baseMark"><b>N</b></div>
+  </div>
+  <div id="ctrl" style="display:none">
+   <p>Posicion actual (cars.bin): <b id="cur"></b> &nbsp; Nueva: <b id="nue"></b></p>
+   <p>Lienzo: <b id="lienzo"></b> &nbsp; Contenido (bbox): <b id="contenido"></b></p>
+   <p>Zoom:
+    <button class="zbtn" onclick="zoomBy(-0.5)">-</button>
+    <button class="zbtn" onclick="zoomBy(0.5)">+</button>
+    <button class="zbtn" onclick="zoomSet(1)">1:1</button>
+    <button class="zbtn" onclick="zoomFit()">Ajustar a pantalla</button>
+    <b id="zlab">100%</b>
+    <small>(tambien rueda del raton sobre la imagen)</small></p>
+   <p>Offset X <input class="num" id="offX" type="number" value="4" onchange="recal()"> &nbsp;
+      Offset Y <input class="num" id="offY" type="number" value="0" onchange="recal()">
+      <small>(calibracion: X +4 por defecto — la buena, probada con el Hamann)</small></p>
+   <button id="bSave" onclick="guardar()">Guardar este auto</button>
+   <button id="bExp" onclick="exportar()">Exportar correcciones</button>
+   <button id="bClr" onclick="limpiar()">Limpiar lista</button>
+  </div>
+  <h3>Correcciones guardadas (<span id="n">0</span>)</h3>
+  <div id="corr">Ninguna todavia. Haz clic en un auto, mueve la flama al escape y pulsa Guardar.</div>
+  <h3>Comando para aplicar</h3>
+  <textarea id="cmd" readonly placeholder="Aqui aparecera el comando fijar_nitro con todas las correcciones."></textarea>
+ </div>
+</div>
+<script type="application/json" id="carsData">__DATA__</script>
+<script>
+var CARS = JSON.parse(document.getElementById('carsData').textContent);
+var sel = null, corr = {}, offX = 4, offY = 0, zoom = 1;
+var curIX = 0, curIY = 0, creado = null, bbox = null;
+function filtrar(){
+  var q = document.getElementById('q').value.toLowerCase();
+  var html = '';
+  CARS.forEach(function(c){
+    if(q && (c.name+' '+c.desc).toLowerCase().indexOf(q) < 0) return;
+    var st = (c.idx in corr) ? '<span class="pend">&#9679; guardado</span>' : '';
+    var tag = c.creado ? ' <b style="color:#7fd4ff">[CREADO]</b>' : '';
+    html += '<div class="car'+(sel===c.idx?' sel':'')+'" onclick="elegir('+c.idx+')">'+c.idx+' - '+c.desc+' <small>('+c.nx+','+c.ny+')</small>'+tag+' '+st+'</div>';
+  });
+  document.getElementById('cars').innerHTML = html;
+}
+function medirBbox(){
+  var im = document.getElementById('img');
+  if(!im.naturalWidth) return null;
+  var cv = document.createElement('canvas');
+  cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+  var cx = cv.getContext('2d');
+  cx.drawImage(im, 0, 0);
+  var d;
+  try { d = cx.getImageData(0, 0, cv.width, cv.height).data; }
+  catch(e){ return null; }
+  var minX=cv.width, minY=cv.height, maxX=-1, maxY=-1;
+  for(var y=0;y<cv.height;y++) for(var x=0;x<cv.width;x++){
+    if(d[(y*cv.width+x)*4+3] > 10){
+      if(x<minX)minX=x; if(x>maxX)maxX=x; if(y<minY)minY=y; if(y>maxY)maxY=y;
+    }
+  }
+  if(maxX<0) return null;
+  return {x:minX, y:minY, w:maxX-minX+1, h:maxY-minY+1};
+}
+function dibujarBbox(){
+  var b = document.getElementById('bbox');
+  if(!bbox){ b.style.display='none'; document.getElementById('contenido').textContent='-'; return; }
+  b.style.display='block';
+  b.style.left=(bbox.x*zoom)+'px'; b.style.top=(bbox.y*zoom)+'px';
+  b.style.width=(bbox.w*zoom)+'px'; b.style.height=(bbox.h*zoom)+'px';
+  document.getElementById('bboxLab').textContent='contenido '+bbox.w+'x'+bbox.h+' @('+bbox.x+','+bbox.y+')';
+  document.getElementById('contenido').textContent=bbox.w+'x'+bbox.h+' @('+bbox.x+','+bbox.y+')';
+}
+function aplicarZoom(){
+  var im = document.getElementById('img');
+  if(!im.naturalWidth) return;
+  im.style.width = (im.naturalWidth * zoom) + 'px';
+  document.getElementById('zlab').textContent = Math.round(zoom*100)+'%';
+  dibujarBbox();
+  renderMark();
+}
+function renderMark(){
+  var m = document.getElementById('mark');
+  m.style.left = (curIX * zoom) + 'px';
+  m.style.top = (curIY * zoom) + 'px';
+  var nx = Math.round(curIX + offX), ny = Math.round(curIY + offY);
+  document.getElementById('nue').textContent = '('+nx+', '+ny+')';
+  m.dataset.nx = nx; m.dataset.ny = ny;
+  // La cruz N marca la BASE de la flama: esquina + (67, 11) en lienzo,
+  // menos el translate (5%,-25%) que ya lleva el marcador.
+  var bx = (curIX + 67 - 3.35) * zoom, by = (curIY + 11 + 5.5) * zoom;
+  var bm = document.getElementById('baseMark');
+  bm.style.display='block';
+  bm.style.left = bx + 'px';
+  bm.style.top = by + 'px';
+}
+function poner(ix, iy){ curIX = ix; curIY = iy; renderMark(); }
+function zoomBy(d){ zoom = Math.max(0.25, Math.min(6, zoom + d)); aplicarZoom(); }
+function zoomSet(z){ zoom = z; aplicarZoom(); }
+function zoomFit(){
+  var im = document.getElementById('img');
+  if(!im.naturalWidth) return;
+  var avail = document.getElementById('main').clientWidth - 60;
+  zoom = Math.max(0.25, Math.min(4, avail / im.naturalWidth));
+  aplicarZoom();
+}
+function mostrar(imgSrc, titulo, cur, lienzoTxt){
+  document.getElementById('titulo').textContent = titulo;
+  document.getElementById('lienzo').textContent = lienzoTxt;
+  var st = document.getElementById('stage'), im = document.getElementById('img');
+  st.style.display='inline-block'; document.getElementById('ctrl').style.display='block';
+  zoom = 1;
+  bbox = null;
+  im.onload = function(){
+    bbox = medirBbox();
+    aplicarZoom();
+    poner(cur[0] - offX, cur[1] - offY);
+  };
+  im.src = imgSrc;
+  document.getElementById('cur').textContent = '('+cur[0]+', '+cur[1]+')';
+  if(im.complete && im.naturalWidth){ bbox = medirBbox(); aplicarZoom(); }
+  poner(cur[0] - offX, cur[1] - offY);
+}
+function elegir(idx){
+  var c = CARS[idx]; sel = idx;
+  // Si es creado (de cars_extra.bin), Guardar lo exporta con fijar_nitro_creado.
+  creado = c.creado ? {name: c.name} : null;
+  filtrar();
+  document.getElementById('info').innerHTML = c.img ? '' : '<p style="color:#f66">Sin imagen en ../dec_totalfix/assets/graphics/cars/ para este auto.</p>';
+  if(!c.img){ document.getElementById('stage').style.display='none'; document.getElementById('ctrl').style.display='none'; return; }
+  mostrar(c.img, c.idx+' - '+c.desc+' ('+c.name+')', [c.nx, c.ny], c.w+'x'+c.h);
+}
+function cargarCreado(inp){
+  var f = inp.files[0];
+  if(!f) return;
+  var nombre = f.name.replace(/_Detail\\.png$/i,'').replace(/\\.png$/i,'');
+  creado = {name: nombre};
+  sel = null; filtrar();
+  document.getElementById('info').innerHTML = '<p>Creado: <b>'+nombre+'</b> (de '+f.name+'). Su nitro actual se lee de cars_extra.bin; aqui se pone desde cero en el escape.</p>';
+  var url = URL.createObjectURL(f);
+  var im = document.getElementById('img');
+  var tmp = new Image();
+  tmp.onload = function(){
+    mostrar(url, 'CREADO - '+nombre, [0, 80], tmp.naturalWidth+'x'+tmp.naturalHeight);
+  };
+  tmp.src = url;
+}
+function recal(){
+  offX = parseInt(document.getElementById('offX').value)||0;
+  offY = parseInt(document.getElementById('offY').value)||0;
+  // Si hay auto seleccionado (base o creado de cars_extra.bin), usar su nitro.
+  if(sel!==null){ var c=CARS[sel]; poner(c.nx-offX, c.ny-offY); }
+  else if(creado){ poner(0 - offX, 80 - offY); }
+}
+(function(){
+  var m = document.getElementById('mark'), st = document.getElementById('stage'), drag=false;
+  function pos(e){
+    var r = st.getBoundingClientRect();
+    return [(e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom];
+  }
+  m.addEventListener('pointerdown', function(e){ drag=true; m.setPointerCapture(e.pointerId); e.preventDefault(); });
+  m.addEventListener('pointermove', function(e){ if(!drag) return; var p=pos(e); poner(p[0], p[1]); });
+  m.addEventListener('pointerup', function(){ drag=false; });
+  st.addEventListener('click', function(e){
+    if(e.target.closest && e.target.closest('#mark')) return;
+    var p=pos(e); poner(p[0], p[1]);
+  });
+  st.addEventListener('wheel', function(e){
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 0.25 : -0.25);
+  }, {passive:false});
+})();
+function guardar(){
+  var m = document.getElementById('mark');
+  var nx = parseInt(m.dataset.nx), ny = parseInt(m.dataset.ny);
+  if(creado){
+    corr['C:'+creado.name] = [creado.name, nx, ny];
+  } else if(sel!==null){
+    corr[sel] = [CARS[sel].name, nx, ny];
+  } else return;
+  filtrar(); listar();
+}
+function listar(){
+  var ks = Object.keys(corr).sort();
+  document.getElementById('n').textContent = ks.length;
+  var t = ks.map(function(k){ var v=corr[k]; return v[0]+'  ->  ('+v[1]+', '+v[2]+')'; }).join('\\n');
+  document.getElementById('corr').textContent = t || 'Ninguna todavia.';
+}
+function exportar(){
+  var ks = Object.keys(corr).sort();
+  if(!ks.length){ alert('No hay correcciones guardadas.'); return; }
+  var base = ks.filter(function(k){ return k.indexOf('C:')!==0; })
+    .map(function(k){ var v=corr[k]; return '"'+v[0]+':'+v[1]+':'+v[2]+'"'; }).join(' ');
+  var creados = ks.filter(function(k){ return k.indexOf('C:')===0; })
+    .map(function(k){ var v=corr[k]; return '"'+v[0]+':'+v[1]+':'+v[2]+'"'; }).join(' ');
+  var cmd = '';
+  if(base) cmd += 'cd ~/"4-proyecto drag racing/trabajo" && python3 fijar_nitro_totalfix.txt ' + base + '\\n';
+  if(creados) cmd += 'cd ~/"4-proyecto drag racing/trabajo" && python3 fijar_nitro_creado.txt ' + creados + '\\n';
+  document.getElementById('cmd').value = cmd;
+}
+function limpiar(){ corr={}; filtrar(); listar(); document.getElementById('cmd').value=''; }
+filtrar();
+// Como en el editor original: al abrir ya sale un auto seleccionado
+// (el primero de la lista) en vez de "Elige un auto".
+if(CARS.length) elegir(0);
+</script></body></html>
+"""
+
+html = HTML.replace("__DATA__", data)
+open(OUT, "w", encoding="utf-8").write(html)
+print("listo:", OUT)
+print("Editor v15 TotalFix: lienzo real + caja de contenido (verde) + cruz N en la BASE + carga de creados.")
+print("Abre editor_nitro_totalfix.html en el navegador (doble clic).")

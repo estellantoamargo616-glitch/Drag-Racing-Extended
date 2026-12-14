@@ -1,0 +1,914 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SUB-LOGO POR AUTO (7 dic 2026). Idea de Melissa: un auto especifico
+muestra su propio sub-logo SIN salir de su marca/casilla. Ejemplo:
+la RAM SRT10 se queda en Dodge, pero en lugar del logo de Dodge
+muestra el de RAM. Lo mismo para los generados: un sub-logo dentro
+de su marca.
+
+POR QUE NO BASTA CAMBIAR EL CAMPO `logo` DEL REGISTRO: ese campo
+manda DOS cosas a la vez (la casilla/marca Y la imagen). Cambiarlo
+moveria el auto a una casilla nueva y cambiaria la clave de logros.
+Aqui NO se toca el campo `logo`: solo se cambia LA IMAGEN que se
+carga para ese auto, en el momento en que el juego arma la ruta
+"graphics/logos/<logo>.png".
+
+MECANISMO (diseno en trabajo/diseno_sublogo.txt, opcion A):
+- Clase Java nueva com.mod.SubLogo (patron DealerGears/GarageSeed,
+  solo java.* + reflexion; compila con javac solo, sin android.jar
+  ni clases del juego): imageFor(car, brandLogo) devuelve el
+  sub-logo si el auto tiene uno en el mapa Y su imagen existe; si
+  no, el brandLogo. Nunca lanza, nunca devuelve null ni vacio.
+- Mapa horneado assets/sublogos.txt (este instalador lo escribe):
+  NombreAuto=SubLogo (se parte por el PRIMER '=', el nombre puede
+  llevar espacios). El mapa externo /sdcard/addcars/sublogos.txt
+  (para creados) lo extiende/sobrescribe; sus entradas solo valen
+  si la imagen existe en /sdcard/addlogo/.
+- Parche smali en 3 sitios (el mismo patron en los tres: tras
+  getManufacturerLogo() se llama a SubLogo.imageFor(mNextCar,
+  brandLogo) y el resultado sustituye al brandLogo en la ruta):
+    CarLotView.forcePreloadCarTextures (concesionario, 0.63f)
+    MyGarageView (garage, 0.7f)
+    DailyDealsView (ofertas, 0.7f)
+  La casilla de la marca (BrandListView) NO se toca; el filtro del
+  concesionario, los logros y Flurry NO se tocan.
+  RaceLobbyView y CarListPanel$ListEntry tambien dibujan logos pero
+  con otro patron (v6 / listener); NO se parchean aqui (pendiente).
+- Las imagenes de originales/horneados van HORNEADAS en
+  dec_totalfix/assets/graphics/logos/ (regla de Melissa: nada
+  critico fuera del APK). Este instalador EXIGE que los 14 PNG ya
+  esten horneados antes de escribir el mapa (si falta alguno,
+  aborta y pide correr primero trabajo/fijar_sublogo.txt).
+
+MAPA QUE ESCRIBE (17 autos, 14 imagenes; Cobra y Raptor COMPARTEN
+la SVT, Cashplay COMPARTE la RAM, y SRT4 y Charger COMPARTEN la
+SRT, regla de reutilizacion de Melissa):
+  Dodge RAM SRT=RAM
+  Cashplay=RAM
+  Corvette_ZR1=Corvette
+  Ford_Mustang_429=Mustang
+  Shelby_GT500=Shelby
+  Mustang_Cobra=SVT
+  Ford F150 SVT Raptor=SVT
+  Viper_SRT_10=Viper
+  Dodge_SRT=SRT
+  Nissan_370Z_Nismo=Nismo
+  MB_CLS_63=AMG
+  Dodge_Charger=SRT
+  Bowler Nemesis=Bowler
+  Brabus_700_Biturbo=Brabus
+  Mercedes_Benz_SLR_McLaren_Hamann=Hamann
+  Ferrari_599_Novitec_Rosso=NovitecRosso
+  9ff_GT9=9FF
+Top Secret queda RESERVADO para un creado futuro (no va en el mapa
+horneado ni se hornea su imagen ahora).
+
+El instalador genera trabajo/SubLogo.java el mismo (fuente
+incrustada abajo); Melissa solo corre UN comando. Compila SOLO
+SubLogo.java (NUNCA *.java) y baksmalea a smali_classes5.
+
+Idempotente: si el parche YA esta en el .smali INSTALADO y la
+clase YA esta instalada y el mapa YA tiene las 6 lineas, lo dice
+y no hace nada. Si las anclas no cuadran, aborta limpio sin
+cambiar nada. Respaldos .antes_sublogo (no se sobrescriben).
+
+Uso (desde la raiz del proyecto; ANTES correr
+trabajo/fijar_sublogo.txt para hornear los 14 PNG):
+  python3 trabajo/instalar_sublogo.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+
+Verificar en juego:
+  - Concesionario, casilla Dodge: la RAM SRT10 sigue ahi (no se
+    movio de casilla) y muestra el logo RAM; otro Dodge muestra
+    Dodge. Lo mismo con ZR1 (Chevrolet/Corvette), Boss 429
+    (Ford/Mustang), GT500 (Ford/Shelby), Cobra y Raptor (Ford/SVT).
+  - Garage: la RAM SRT10 muestra RAM; otro Dodge muestra Dodge.
+  - Ofertas diarias: si sale un auto con sub-logo, muestra el
+    sub-logo.
+  - Un auto SIN sub-logo muestra su logo de marca como siempre.
+  - Borrar /sdcard/addcars/sublogos.txt (si existe) no afecta a
+    estos 6 (el mapa horneado manda); solo afectaria a creados.
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+MARK = "sublogo"
+BAK = ".antes_sublogo"
+JAVA_SRC_PATH = "trabajo/SubLogo.java"
+CLASES5_MOD = "dec_totalfix/smali_classes5/com/mod"
+SUBLOGO_SMALI = os.path.join(CLASES5_MOD, "SubLogo.smali")
+ASSETS = "dec_totalfix/assets"
+LOGOS_DIR = os.path.join(ASSETS, "graphics/logos")
+MAP_PATH = os.path.join(ASSETS, "sublogos.txt")
+
+IMAGEFOR = "Lcom/mod/SubLogo;->imageFor(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"
+
+# (nombre interno del auto, sub-logo). 17 autos, 14 imagenes.
+MAPA = [
+    ("Dodge RAM SRT", "RAM"),
+    ("Cashplay", "RAM"),
+    ("Corvette_ZR1", "Corvette"),
+    ("Ford_Mustang_429", "Mustang"),
+    ("Shelby_GT500", "Shelby"),
+    ("Mustang_Cobra", "SVT"),
+    ("Ford F150 SVT Raptor", "SVT"),
+    ("Viper_SRT_10", "Viper"),
+    ("Dodge_SRT", "SRT"),
+    ("Nissan_370Z_Nismo", "Nismo"),
+    ("MB_CLS_63", "AMG"),
+    ("Dodge_Charger", "SRT"),
+    ("Bowler Nemesis", "Bowler"),
+    ("Brabus_700_Biturbo", "Brabus"),
+    ("Mercedes_Benz_SLR_McLaren_Hamann", "Hamann"),
+    ("Ferrari_599_Novitec_Rosso", "NovitecRosso"),
+    ("9ff_GT9", "9FF"),
+]
+# Imagenes que deben estar YA horneadas antes de escribir el mapa.
+IMAGENES = ["RAM", "Corvette", "Mustang", "Shelby", "SVT", "Viper",
+            "SRT", "Nismo", "AMG", "Bowler", "Brabus", "Hamann",
+            "NovitecRosso", "9FF"]
+
+MAP_TEXTO = """# sublogos.txt - sub-logo por auto (7 dic 2026).
+# Formato: NombreAuto=SubLogo (se parte por el PRIMER '=').
+# El auto se queda en su marca/casilla; solo cambia la IMAGEN del
+# logo que se muestra en el concesionario/garage/ofertas.
+# Nombres sensibles a mayusculas. Lineas con '#' se ignoran.
+# Top Secret queda reservado para un creado futuro (no va aqui).
+Dodge RAM SRT=RAM
+Cashplay=RAM
+Corvette_ZR1=Corvette
+Ford_Mustang_429=Mustang
+Shelby_GT500=Shelby
+Mustang_Cobra=SVT
+Ford F150 SVT Raptor=SVT
+Viper_SRT_10=Viper
+Dodge_SRT=SRT
+Nissan_370Z_Nismo=Nismo
+MB_CLS_63=AMG
+Dodge_Charger=SRT
+Bowler Nemesis=Bowler
+Brabus_700_Biturbo=Brabus
+Mercedes_Benz_SLR_McLaren_Hamann=Hamann
+Ferrari_599_Novitec_Rosso=NovitecRosso
+9ff_GT9=9FF
+"""
+
+SUBLOGO_JAVA = r"""package com.mod;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * SubLogo - logo personalizado por auto (sub-logo dentro de su marca).
+ * Idea de Melissa (7 dic 2026): un auto especifico muestra su propio
+ * sub-logo SIN salir de su marca/casilla. Ejemplo: la RAM SRT10 se
+ * queda en Dodge, pero en lugar del logo de Dodge muestra el de RAM.
+ *
+ * NO se toca el campo `logo` del registro (eso moveria el auto de
+ * casilla y cambiaria la clave de logros). Solo se cambia LA IMAGEN
+ * que se carga para ese auto, en el momento en que el juego arma la
+ * ruta "graphics/logos/<logo>.png". El campo `logo` (marca/casilla)
+ * queda intacto; el filtro del concesionario, BrandListView, los
+ * logros y Flurry no se tocan.
+ *
+ * Puntos de intercepcion (parche smali, instalar_sublogo.txt):
+ *   CarLotView.forcePreloadCarTextures (concesionario),
+ *   MyGarageView (garage) y DailyDealsView (ofertas): en los tres,
+ *   tras getManufacturerLogo() se llama a imageFor(mNextCar,
+ *   brandLogo) y el resultado sustituye al brandLogo en la ruta.
+ * RaceLobbyView y CarListPanel$ListEntry tambien dibujan logos pero
+ * con otro patron (v6 / listener); NO se parchean en esta entrega.
+ *
+ * Mapa (formato por linea: NombreAuto=SubLogo, se parte por el
+ * PRIMER '=', el nombre puede llevar espacios: "Dodge RAM SRT",
+ * "Ford F150 SVT Raptor"):
+ *   fuente 1 (base, horneada): assets/sublogos.txt (en el APK).
+ *     La escribe instalar_sublogo.txt y solo con imagenes YA
+ *     horneadas en assets/graphics/logos/, asi que sus entradas
+ *     son de confianza: el instalador verifica el PNG antes de
+ *     escribir la linea.
+ *   fuente 2 (externa, creados): /sdcard/addcars/sublogos.txt.
+ *     Sus entradas SOBRESCRIBEN/ANADEN a la base. Como su imagen
+ *     vive en /sdcard/addlogo/ (cargada por AddAssets.open), SI se
+ *     comprueba que el archivo existe; si no existe, se cae a la
+ *     entrada horneada (si la hay) o al logo de marca.
+ *   Lineas vacias y lineas que empiezan por '#' se ignoran.
+ *   Nombres sensibles a mayusculas (igual que marcas y carName).
+ *
+ * Comprobacion de existencia de la imagen (decision):
+ *   - Entrada HORNEADA: se confia en el instalador (es el unico
+ *     escritor del mapa horneado y verifica el PNG antes de
+ *     escribir la linea). No se comprueba el asset en tiempo de
+ *     ejecucion (requeriria un AssetManager; el instalador ya
+ *     garantiza que la imagen esta en el APK).
+ *   - Entrada EXTERNA: se comprueba con java.io.File que exista
+ *     /sdcard/addlogo/<sub>.png o el mismo archivo en el
+ *     directorio de la app
+ *     (/sdcard/Android/data/com.creativemobile.DragRacing/files/
+ *     addlogo/<sub>.png) - las dos raices que mira AddAssets.open.
+ *     Si no existe en ninguna, se ignora esa entrada.
+ *   Si no hay sub-logo valido, se devuelve el brandLogo tal cual.
+ *
+ * El mapa horneado se lee con el AssetManager obtenido por
+ * reflexion (ActivityThread.currentApplication().getAssets());
+ * si no hay contexto (no deberia pasar con el juego corriendo),
+ * solo se usa el mapa externo. El mapa externo se re-carga si
+ * cambia su mtime o su tamano (asi un sub-logo puesto desde el
+ * editor se ve al salir y volver a entrar, sin reiniciar).
+ *
+ * imageFor NUNCA lanza excepcion y NUNCA devuelve null ni vacio:
+ * ante cualquier fallo devuelve el brandLogo (y si el brandLogo
+ * viniera vacio, "Dodge", un logo real que existe en el APK).
+ * Un sub-logo que falte solo hace que se vea el logo de marca;
+ * el juego nunca se rompe por un sub-logo.
+ *
+ * Java 8, sin lambdas, sin clases internas. Solo java.* +
+ * reflexion (patron DealerGears/GarageSeed): compila con javac
+ * solo, sin android.jar ni clases del juego. El parametro `car`
+ * es Object (el Car del juego en tiempo de ejecucion); el nombre
+ * se saca con getCarName() por reflexion, como DealerGears.
+ */
+public class SubLogo {
+    /** Mapa horneado dentro del APK (assets/sublogos.txt). */
+    private static final String BAKED_MAP = "sublogos.txt";
+    /** Mapa externo para creados (lo escribe el generador/editor). */
+    private static final String EXT_MAP = "/sdcard/addcars/sublogos.txt";
+    /** Raices donde AddAssets.open busca un logo externo. */
+    private static final String EXT_LOGO_DIR = "/sdcard/addlogo/";
+    private static final String EXT_LOGO_DIR_APP =
+            "/sdcard/Android/data/com.creativemobile.DragRacing/files/addlogo/";
+    /** Ultimo recurso si el brandLogo viniera vacio (logo real). */
+    private static final String FALLBACK_LOGO = "Dodge";
+
+    private static Map<String, String> bakedMap = null;
+    private static boolean bakedLoaded = false;
+    private static Map<String, String> extMap = null;
+    private static long extMtime = -1;
+    private static long extSize = -1;
+
+    /**
+     * Nombre de imagen a usar en "graphics/logos/<nombre>.png".
+     * `car` es el Car del juego (Object para compilar sin las
+     * clases del juego); `brandLogo` es el texto de marca del
+     * registro (getManufacturerLogo()). Devuelve el sub-logo si
+     * el auto tiene uno en el mapa Y su imagen existe; si no, el
+     * brandLogo. Nunca lanza, nunca devuelve null ni vacio.
+     */
+    public static String imageFor(Object car, String brandLogo) {
+        try {
+            String base = (brandLogo == null) ? "" : brandLogo.trim();
+            if (car != null) {
+                String name = carName(car);
+                if (name != null && name.length() > 0) {
+                    String sub = lookup(name);
+                    if (sub != null && sub.length() > 0) return sub;
+                }
+            }
+            if (base.length() > 0) return base;
+            return FALLBACK_LOGO;
+        } catch (Throwable t) {
+            try {
+                if (brandLogo != null && brandLogo.trim().length() > 0) {
+                    return brandLogo.trim();
+                }
+            } catch (Throwable t2) {
+            }
+            return FALLBACK_LOGO;
+        }
+    }
+
+    /**
+     * Busca el sub-logo de un auto. La entrada externa manda
+     * sobre la horneada, pero solo si su imagen existe en
+     * /sdcard/addlogo/; si no, se cae a la horneada (de
+     * confianza: el instalador verifico el PNG). Si no hay
+     * ninguna valida, null (= logo de marca).
+     */
+    private static String lookup(String carName) {
+        ensureLoaded();
+        if (extMap != null) {
+            String sub = extMap.get(carName);
+            if (sub != null && sub.length() > 0) {
+                if (extImageExists(sub)) return sub;
+                // Imagen externa ausente: se cae a la horneada.
+            }
+        }
+        if (bakedMap != null) {
+            String sub = bakedMap.get(carName);
+            if (sub != null && sub.length() > 0) return sub;
+        }
+        return null;
+    }
+
+    /** La imagen externa existe en alguna de las raices de
+     *  AddAssets.open (y pesa algo). Sin Context: puro File. */
+    private static boolean extImageExists(String sub) {
+        try {
+            File f1 = new File(EXT_LOGO_DIR + sub + ".png");
+            if (f1.isFile() && f1.length() > 0) return true;
+            File f2 = new File(EXT_LOGO_DIR_APP + sub + ".png");
+            if (f2.isFile() && f2.length() > 0) return true;
+        } catch (Throwable t) {
+        }
+        return false;
+    }
+
+    /** Carga el mapa horneado una sola vez y re-carga el externo
+     *  si cambio su mtime o su tamano. Todo con try/catch: si
+     *  algo falla, el mapa queda vacio y se usa el logo de marca.
+     */
+    private static synchronized void ensureLoaded() {
+        if (!bakedLoaded) {
+            bakedLoaded = true;
+            bakedMap = new HashMap<String, String>();
+            try {
+                InputStream is = openBakedMap();
+                if (is != null) {
+                    try {
+                        readMap(is, bakedMap);
+                    } finally {
+                        try { is.close(); } catch (Throwable t) { }
+                    }
+                }
+            } catch (Throwable t) {
+            }
+        }
+        try {
+            File f = new File(EXT_MAP);
+            long mt = f.isFile() ? f.lastModified() : -1;
+            long sz = f.isFile() ? f.length() : -1;
+            if (extMap == null || mt != extMtime || sz != extSize) {
+                extMtime = mt;
+                extSize = sz;
+                Map<String, String> m = new HashMap<String, String>();
+                if (f.isFile() && sz > 0) {
+                    InputStream is = new FileInputStream(f);
+                    try {
+                        readMap(is, m);
+                    } finally {
+                        try { is.close(); } catch (Throwable t) { }
+                    }
+                }
+                extMap = m;
+            }
+        } catch (Throwable t) {
+            if (extMap == null) extMap = new HashMap<String, String>();
+        }
+    }
+
+    /** Abre assets/sublogos.txt con el AssetManager de la app,
+     *  obtenido por reflexion (sin importar clases android, para
+     *  compilar con javac solo). Null si no hay contexto. */
+    private static InputStream openBakedMap() {
+        try {
+            Object app = currentApplication();
+            if (app == null) return null;
+            Method getAssets = getMethod(app.getClass(), "getAssets");
+            Object assets = getAssets.invoke(app);
+            if (assets == null) return null;
+            Method open = getMethod(assets.getClass(), "open",
+                    String.class);
+            Object is = open.invoke(assets, BAKED_MAP);
+            if (is instanceof InputStream) return (InputStream) is;
+        } catch (Throwable t) {
+        }
+        return null;
+    }
+
+    /** ActivityThread.currentApplication() por reflexion (patron
+     *  GarageSeed): la clase es oculta, solo se nombra por
+     *  string, no se importa. */
+    private static Object currentApplication() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method m = at.getMethod("currentApplication");
+            return m.invoke(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Lee el mapa: una linea por auto, NombreAuto=SubLogo.
+     *  Se parte por el PRIMER '=' (el nombre puede llevar
+     *  espacios). Se ignoran lineas vacias y las que empiezan
+     *  por '#'. */
+    private static void readMap(InputStream is,
+            Map<String, String> out) {
+        try {
+            BufferedReader br = new BufferedReader(
+                    new InputStreamReader(is, "UTF-8"));
+            String line;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.length() == 0) continue;
+                if (line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String car = line.substring(0, eq).trim();
+                String sub = line.substring(eq + 1).trim();
+                if (car.length() == 0 || sub.length() == 0) continue;
+                out.put(car, sub);
+            }
+        } catch (Throwable t) {
+        }
+    }
+
+    /** Nombre interno del auto (el que carga
+     *  graphics/cars/<carName>.png), por reflexion. */
+    private static String carName(Object car) {
+        try {
+            Method m = car.getClass().getMethod("getCarName");
+            Object v = m.invoke(car);
+            if (v instanceof String) return (String) v;
+        } catch (Throwable t) {
+        }
+        return null;
+    }
+
+    // --- Reflexion con fallback (patron DealerGears) ---
+    private static Method getMethod(Class<?> c, String name,
+            Class<?>... params) throws Exception {
+        try {
+            return c.getMethod(name, params);
+        } catch (NoSuchMethodException e) {
+            Method m = c.getDeclaredMethod(name, params);
+            m.setAccessible(true);
+            return m;
+        }
+    }
+}
+"""
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada en este paso; lo ya hecho queda)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def localizar(rel):
+    """Busca un .smali en dec_totalfix/smali_classes*/...; exige 1."""
+    hits = sorted(glob.glob(os.path.join("dec_totalfix",
+                                         "smali_classes*", rel)))
+    if not hits:
+        fail("no se hallo dec_totalfix/smali_classes*/%s" % rel)
+    if len(hits) != 1:
+        fail("dec_totalfix/smali_classes*/%s aparece %d veces: %s"
+             % (rel, len(hits), ", ".join(hits)))
+    return hits[0]
+
+
+def contar(texto, aguja, que, exacto=None):
+    n = texto.count(aguja)
+    if exacto is not None and n != exacto:
+        fail("ancla %s: aparece %d veces (se esperaba %d)"
+             % (que, n, exacto))
+    if n == 0:
+        fail("ancla %s: no aparece (el archivo no es el esperado?)"
+             % que)
+    return n
+
+
+# --- Parches de logo: un sitio = un metodo con "graphics/logos/"
+#     + iget mNextCar + getManufacturerLogo + move-result-object.
+RE_GETLOGO = re.compile(
+    r"invoke-virtual \{(\w+)\}, "
+    r"Lcom/creativemobile/engine/game/Car;->getManufacturerLogo\(\)"
+    r"Ljava/lang/String;")
+RE_MOVE_RES = re.compile(r"move-result-object (\w+)")
+RE_IGET_NEXT = re.compile(
+    r"iget-object (\w+), p0, (Lcom/creativemobile/engine/view/\S+?);"
+    r"->mNextCar:Lcom/creativemobile/engine/game/Car;")
+RE_LOCALS = re.compile(r"^(\s*)\.locals (\d+)\s*$", re.M)
+RE_METHOD = re.compile(r"^\.method ", re.M)
+
+
+def metodo_que_contiene(lineas, idx_ancla):
+    """Devuelve (ini, fin) en lineas del metodo que contiene el
+    ancla (el .method anterior y el .end method posterior)."""
+    ini = None
+    for i in range(idx_ancla, -1, -1):
+        if lineas[i].startswith(".method "):
+            ini = i
+            break
+    if ini is None:
+        return None, None
+    fin = None
+    for i in range(idx_ancla, len(lineas)):
+        if lineas[i].startswith(".end method"):
+            fin = i
+            break
+    if fin is None:
+        return None, None
+    return ini, fin
+
+
+def linea_util(lineas, i):
+    """Linea que cuenta (no vacia, no .line, no comentario)."""
+    s = lineas[i].strip()
+    if s == "" or s.startswith(".line") or s.startswith("#"):
+        return None
+    return s
+
+
+def siguiente_util(lineas, i):
+    """Indice de la siguiente linea util desde i (incluido i)."""
+    while i < len(lineas):
+        if linea_util(lineas, i) is not None:
+            return i
+        i += 1
+    return None
+
+
+def pre_vuelo_sitio(ruta, que):
+    """Verifica las anclas de un sitio de logo. Devuelve el
+    dict con lo que el parche necesita (o aborta). Si el parche
+    YA esta, lo dice (idempotencia) y devuelve None."""
+    src = read(ruta)
+    print("== Pre-vuelo: %s (%s) ==" % (que, ruta))
+    if IMAGEFOR in src:
+        n = src.count(IMAGEFOR)
+        if n != 1:
+            fail("%s: SubLogo.imageFor aparece %d veces "
+                 "(se esperaba 0 o 1)" % (que, n))
+        print("  ya parcheado (SubLogo.imageFor presente 1 vez)")
+        return None
+    contar(src, '"graphics/logos/"', que + " graphics/logos/",
+           exacto=1)
+    lineas = src.splitlines()
+    idx_logo = None
+    for i, ln in enumerate(lineas):
+        if '"graphics/logos/"' in ln:
+            idx_logo = i
+            break
+    ini, fin = metodo_que_contiene(lineas, idx_logo)
+    if ini is None or fin is None:
+        fail("%s: no se hallo el metodo que contiene "
+             "\"graphics/logos/\"" % que)
+    metodo = "\n".join(lineas[ini:fin + 1])
+    m_loc = RE_LOCALS.search(metodo)
+    if not m_loc:
+        fail("%s: el metodo no usa .locals (usa .registers?) "
+             "- abortar, revisar a mano" % que)
+    nlocals = int(m_loc.group(2))
+    # Secuencia: iget mNextCar -> getManufacturerLogo ->
+    # move-result-object vX (con .line/blancos entre medias).
+    # Se busca a partir del ancla "graphics/logos/".
+    i_iget = None
+    i_get = None
+    i_mov = None
+    v_logo = None
+    clase_next = None
+    for i in range(idx_logo, fin):
+        s = linea_util(lineas, i)
+        if s is None:
+            continue
+        m = RE_IGET_NEXT.match(s)
+        if m and i_iget is None:
+            i_iget = i
+            clase_next = m.group(2)
+            continue
+        m = RE_GETLOGO.match(s)
+        if m and i_iget is not None and i_get is None:
+            i_get = i
+            continue
+        m = RE_MOVE_RES.match(s)
+        if m and i_get is not None:
+            i_mov = i
+            v_logo = m.group(1)
+            break
+    if i_iget is None or i_get is None or i_mov is None:
+        fail("%s: no cuadra la secuencia iget mNextCar -> "
+             "getManufacturerLogo -> move-result-object "
+             "(iget=%s get=%s mov=%s)" % (que, i_iget, i_get, i_mov))
+    # El iget debe usar el mismo registro que el invoke.
+    s_iget = linea_util(lineas, i_iget)
+    s_get = linea_util(lineas, i_get)
+    v_car = RE_IGET_NEXT.match(s_iget).group(1)
+    v_get = RE_GETLOGO.match(s_get).group(1)
+    if v_car != v_get:
+        fail("%s: el iget usa %s pero el getManufacturerLogo usa "
+             "%s (se esperaba el mismo)" % (que, v_car, v_get))
+    print("  OK [metodo %s, .locals %d, logo en %s, mNextCar %s]"
+          % (lineas[ini].strip()[:60], nlocals, v_logo, clase_next))
+    return {"ruta": ruta, "que": que, "ini": ini, "fin": fin,
+            "nlocals": nlocals, "i_mov": i_mov, "v_logo": v_logo,
+            "clase_next": clase_next}
+
+
+def parchear_sitio(info):
+    """Aplica el parche a un sitio verificado. Sube .locals en 1
+    y usa el registro NUEVO (vN, imposible que este en uso) para
+    el Car; el logo (vX) se sustituye por el resultado de
+    imageFor. Idempotente: si ya esta, no hace nada."""
+    ruta = info["ruta"]
+    src = read(ruta)
+    if IMAGEFOR in src:
+        print("  %s: ya parcheado, no se toca" % info["que"])
+        return False
+    lineas = src.splitlines()
+    ini, fin = info["ini"], info["fin"]
+    nlocals = info["nlocals"]
+    nuevo_reg = "v%d" % nlocals
+    # 1) Subir .locals dentro del metodo.
+    m_loc = RE_LOCALS.search("\n".join(lineas[ini:fin + 1]))
+    if not m_loc:
+        fail("%s: .locals desaparecio antes de parchear" % info["que"])
+    # Reemplazar solo el .locals DE ESTE metodo (el primero
+    # dentro de [ini, fin]).
+    for i in range(ini, fin + 1):
+        m = RE_LOCALS.match(lineas[i])
+        if m:
+            lineas[i] = "%s.locals %d" % (m.group(1), nlocals + 1)
+            break
+    else:
+        fail("%s: no se hallo .locals en el metodo" % info["que"])
+    # 2) Re-localizar el move-result-object (las lineas no se
+    # movieron, solo cambio el numero de .locals).
+    i_mov = info["i_mov"]
+    s_mov = linea_util(lineas, i_mov)
+    m = RE_MOVE_RES.match(s_mov)
+    if not m or m.group(1) != info["v_logo"]:
+        fail("%s: el move-result-object cambio antes de parchear"
+             % info["que"])
+    v_logo = info["v_logo"]
+    clase_next = info["clase_next"]
+    parche = [
+        "",
+        "    # sublogo: el logo a mostrar puede ser un sub-logo",
+        "    # del auto (mapa sublogos.txt); si no tiene, el de marca",
+        "    iget-object %s, p0, %s;->mNextCar:Lcom/creativemobile/engine/game/Car;"
+        % (nuevo_reg, clase_next),
+        "",
+        "    invoke-static {%s, %s}, %s"
+        % (nuevo_reg, v_logo, IMAGEFOR),
+        "",
+        "    move-result-object %s" % v_logo,
+    ]
+    lineas[i_mov + 1:i_mov + 1] = parche
+    nuevo = "\n".join(lineas) + "\n"
+    if nuevo.count(IMAGEFOR) != 1:
+        fail("%s: verificacion: imageFor quedo %d veces"
+             % (info["que"], nuevo.count(IMAGEFOR)))
+    backup(ruta, BAK)
+    write(ruta, nuevo)
+    print("  OK [%s: .locals %d -> %d, imageFor(%s, %s) tras "
+          "getManufacturerLogo]" % (info["que"], nlocals,
+          nlocals + 1, nuevo_reg, v_logo))
+    return True
+
+
+def pre_vuelo_general():
+    print("== Pre-vuelo general ==")
+    # Las imagenes deben estar YA horneadas (el mapa horneado
+    # solo es de confianza si el instalador verifico el PNG).
+    faltan = []
+    for nombre in IMAGENES:
+        p = os.path.join(LOGOS_DIR, nombre + ".png")
+        if not (os.path.isfile(p) and os.path.getsize(p) > 0):
+            faltan.append(p)
+    if faltan:
+        print("ERROR: faltan imagenes horneadas en %s:" % LOGOS_DIR)
+        for p in faltan:
+            print("  falta:", p)
+        print("  Corre primero: python3 trabajo/fijar_sublogo.txt")
+        print("  (hornea los %d PNG desde /sdcard/addlogo/)"
+              % len(IMAGENES))
+        sys.exit(1)
+    print("  OK [%d PNG horneados: %s]"
+          % (len(IMAGENES), ", ".join(n + ".png" for n in IMAGENES)))
+    # Sanidad del Java incrustado (antes de escribir nada).
+    for need in ("imageFor", "getCarName", "sublogos.txt",
+                 "addcars/sublogos.txt", "/sdcard/addlogo/",
+                 "FALLBACK_LOGO", "readMap", "ensureLoaded"):
+        if need not in SUBLOGO_JAVA:
+            fail("el Java incrustado no trae %s (error interno)"
+                 % need)
+    # Un import real de android.* (la cadena "android.app.ActivityThread"
+    # de Class.forName y la mencion "android.jar" en comentarios NO
+    # cuentan: no son imports).
+    if re.search(r"^\s*import\s+android\.", SUBLOGO_JAVA, re.M):
+        fail("el Java incrustado importa android.* (debe compilar "
+             "con javac solo, sin android.jar)")
+    print("  OK [SubLogo.java incrustado: imageFor + mapa horneado "
+          "+ externo + fallback, sin imports android]")
+
+
+def estado(sitios):
+    """Mira lo INSTALADO: clase y parches y mapa."""
+    clase = False
+    if os.path.exists(SUBLOGO_SMALI):
+        s = read(SUBLOGO_SMALI)
+        clase = (".class public Lcom/mod/SubLogo;" in s
+                 and "imageFor(Ljava/lang/Object;Ljava/lang/String;)"
+                 in s
+                 and "getCarName" in s
+                 and "sublogos.txt" in s)
+    parches = {}
+    for que, ruta in sitios:
+        parches[que] = (IMAGEFOR in read(ruta)) if os.path.exists(ruta) \
+            else False
+    mapa_ok = False
+    if os.path.exists(MAP_PATH):
+        mapa_ok = (read(MAP_PATH) == MAP_TEXTO)
+    return clase, parches, mapa_ok
+
+
+def escribir_java():
+    print("== trabajo/SubLogo.java ==")
+    os.makedirs(os.path.dirname(JAVA_SRC_PATH), exist_ok=True)
+    if os.path.exists(JAVA_SRC_PATH):
+        viejo = read(JAVA_SRC_PATH)
+        if viejo == SUBLOGO_JAVA:
+            print("  ya existe y es identico: no se reescribe")
+            return
+        backup(JAVA_SRC_PATH, BAK)
+        print("  (existia con otro contenido: respaldo %s)"
+              % (JAVA_SRC_PATH + BAK))
+    write(JAVA_SRC_PATH, SUBLOGO_JAVA)
+    print("  OK [SubLogo.java escrito desde el instalador]")
+
+
+def instalar_clase():
+    print("== Compilar e instalar SubLogo.java ==")
+    if not os.path.exists(JAVA_SRC_PATH):
+        fail("no esta %s" % JAVA_SRC_PATH)
+    src = read(JAVA_SRC_PATH)
+    if src != SUBLOGO_JAVA:
+        fail("trabajo/SubLogo.java no es la version del instalador "
+             "(¿se edito a mano?)")
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_SRC_PATH, "java/src/com/mod/SubLogo.java")
+    home = os.path.expanduser("~")
+    # Limpiar intermedios viejos de SubLogo (por si una corrida
+    # anterior dejo .class/.smali obsoletos).
+    for viejo in glob.glob("java/out/com/mod/SubLogo*.class"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/smali/com/mod/SubLogo*.smali"):
+        os.remove(viejo)
+    # SubLogo.java usa SOLO java.* + reflexion (sin android.* ni
+    # clases del juego): compila con javac solo, SIN -cp
+    # android.jar. -encoding UTF-8 por los acentos de los
+    # comentarios. NUNCA *.java: solo el archivo tocado.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-d", "java/out", "java/src/com/mod/SubLogo.java"],
+        "javac")
+    clases = sorted(set(glob.glob("java/out/com/mod/SubLogo*.class")))
+    print("  clases:", len(clases),
+          [os.path.basename(c) for c in clases])
+    if not clases:
+        fail("javac no produjo SubLogo*.class")
+    if len(clases) != 1 or os.path.basename(clases[0]) != \
+            "SubLogo.class":
+        fail("javac produjo clases inesperadas: %s (se esperaba "
+             "solo SubLogo.class, sin inner classes)"
+             % ", ".join(os.path.basename(c) for c in clases))
+    os.makedirs("java/dex", exist_ok=True)
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"),
+         "--release", "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(glob.glob("java/smali/com/mod/SubLogo*.smali")))
+    if not smalis:
+        fail("baksmali no produjo SubLogo*.smali")
+    if len(smalis) != 1 or os.path.basename(smalis[0]) != \
+            "SubLogo.smali":
+        fail("baksmali produjo smali inesperados: %s"
+             % ", ".join(os.path.basename(s) for s in smalis))
+    s = read(os.path.join("java/smali/com/mod", "SubLogo.smali"))
+    for need in ("imageFor(Ljava/lang/Object;Ljava/lang/String;)",
+                 ".class public Lcom/mod/SubLogo;",
+                 "getCarName", "sublogos.txt",
+                 "/sdcard/addcars/sublogos.txt",
+                 "/sdcard/addlogo/"):
+        if need not in s:
+            fail("SubLogo.smali no trae %s" % need)
+    if "Landroid/" in s:
+        fail("SubLogo.smali trae referencias android.* (el Java "
+             "deberia compilar sin android.jar)")
+    print("  OK [smali: imageFor(Object, String) + mapa horneado "
+          "+ externo + fallback, 1 clase, sin android.*]")
+    os.makedirs(CLASES5_MOD, exist_ok=True)
+    for sm in smalis:
+        dst = os.path.join(CLASES5_MOD, os.path.basename(sm))
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(sm, dst)
+        print("  instalado:", dst)
+    # Quitar del instalado los SubLogo*.smali que esta version
+    # YA NO PRODUCE (por si una version anterior tenia inner).
+    for viejo in sorted(glob.glob(os.path.join(CLASES5_MOD,
+                                               "SubLogo*.smali"))):
+        if os.path.basename(viejo) not in \
+                {os.path.basename(s) for s in smalis}:
+            backup(viejo, BAK)
+            os.remove(viejo)
+            print("  quitado (ya no se produce):", viejo)
+
+
+def escribir_mapa():
+    print("== dec_totalfix/assets/sublogos.txt (horneado) ==")
+    if os.path.exists(MAP_PATH):
+        viejo = read(MAP_PATH)
+        if viejo == MAP_TEXTO:
+            print("  ya existe y es identico: no se reescribe")
+            return False
+        backup(MAP_PATH, BAK)
+        print("  (existia con otro contenido: respaldo %s)"
+              % (MAP_PATH + BAK))
+    write(MAP_PATH, MAP_TEXTO)
+    print("  OK [mapa horneado con %d lineas]" % len(MAPA))
+    for auto, sub in MAPA:
+        print("    %s=%s" % (auto, sub))
+    return True
+
+
+def main():
+    carlot = localizar(os.path.join(
+        "com/creativemobile/engine/view", "CarLotView.smali"))
+    garage = localizar(os.path.join(
+        "com/creativemobile/engine/view/garage", "MyGarageView.smali"))
+    deals = localizar(os.path.join(
+        "com/creativemobile/engine/view/dailyDeals",
+        "DailyDealsView.smali"))
+    sitios = [("CarLotView", carlot), ("MyGarageView", garage),
+              ("DailyDealsView", deals)]
+    for que, ruta in sitios:
+        print("%s: %s" % (que, ruta))
+    pre_vuelo_general()
+    infos = []
+    for que, ruta in sitios:
+        info = pre_vuelo_sitio(ruta, que)
+        if info is not None:
+            infos.append(info)
+    clase, parches, mapa_ok = estado(sitios)
+    print("Estado instalado: clase=%s parches=%s mapa=%s"
+          % (clase, parches, mapa_ok))
+    if clase and all(parches.values()) and mapa_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("  (no se recompilo ni reinstalo nada)")
+        return
+    if not clase:
+        escribir_java()
+        instalar_clase()
+    for info in infos:
+        parchear_sitio(info)
+    if not mapa_ok:
+        escribir_mapa()
+    # Verificacion final sobre lo INSTALADO.
+    clase2, parches2, mapa2 = estado(sitios)
+    if not clase2:
+        fail("verificacion final: SubLogo.smali no quedo instalado")
+    for que in parches2:
+        if not parches2[que]:
+            fail("verificacion final: el parche no quedo en %s" % que)
+    if not mapa2:
+        fail("verificacion final: sublogos.txt no quedo con el "
+             "mapa esperado")
+    print("LISTO. Marca: " + MARK)
+    print("  Siguiente: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

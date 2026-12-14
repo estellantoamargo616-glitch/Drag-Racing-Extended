@@ -1,0 +1,128 @@
+SUB-LOGOS vs RENOMBRE DE LOS 110 ORIGINALES (7 dic 2026)
+============================================================
+Cruce auto por auto: los 17 del mapa horneado
+(assets/sublogos.txt, instalar_sublogo.txt) contra la tabla de
+cambios (cambios_nombres_110.txt).
+
+REGLA CLAVE: el mapa se busca por nombre INTERNO (carName).
+El renombre NO toca el interno en ningun auto. Por eso el
+sub-logo no se puede perder por el renombre: la clave sigue
+siendo la misma. Lo unico que cambia para 3 de los 17 es el
+logo de marca (la CASILLA) y el fallback.
+
+TABLA (idx = indice en cars.bin)
+------------------------------------------------------------
+idx  interno                             sub-logo      logo antes -> logo despues        visible antes -> visible despues                     sigue sub-logo?
+ 76  Dodge RAM SRT                       RAM           Dodge -> Dodge                    'Ram SRT-10' -> 'SRT-10'                             SI
+ 97  Cashplay                            RAM           Dodge -> Dodge                    'RAM SRT-10' -> 'SRT-10 Cashplay'                    SI
+ 44  Corvette_ZR1                        Corvette      Chevrolet -> Chevrolet            'Chevrolet Corvette C6 ZR1' -> 'Corvette C6 ZR1'      SI
+ 10  Ford_Mustang_429                    Mustang       Ford -> Ford                      'Ford Mustang BOSS 429' -> 'Mustang BOSS 429'         SI
+ 40  Shelby_GT500                        Shelby        Ford -> Ford                      'Ford Shelby GT500' -> 'Shelby GT500'                 SI
+ 43  Mustang_Cobra                       SVT           Ford -> Ford                      'Ford Mustang SVT Cobra' -> 'Mustang SVT Cobra'       SI
+ 79  Ford F150 SVT Raptor                SVT           Ford -> Ford                      'F150 SVT Raptor' -> 'F150 SVT Raptor' (SIN CAMBIO)  SI
+ 31  Viper_SRT_10                        Viper         Dodge -> Dodge                    'Dodge Viper SRT-10' -> 'Viper SRT-10'               SI
+ 48  Dodge_SRT                           SRT           Dodge -> Dodge                    'Dodge SRT-4' -> 'Dodge Neon SRT-4'                   SI
+ 60  Nissan_370Z_Nismo                   Nismo         Nissan -> Nissan                  'Nissan NISMO 370Z' -> '370Z Nismo Z-Tune'            SI
+  1  MB_CLS_63                           AMG           MB -> Mercedes Benz               'Mercedes-Benz CLS63 AMG' -> 'CLS63 AMG'             SI
+ 47  Dodge_Charger                       SRT           Dodge -> Dodge                    'Dodge Charger SRT8' -> 'Charger SRT8'                SI
+ 87  Bowler Nemesis                      Bowler        LR -> LR                          'Bowler Nemesis' -> 'Nemesis'                        SI
+ 16  Brabus_700_Biturbo                  Brabus        MB -> Mercedes Benz               'MB Brabus SLS 700' -> 'Brabus SLS 700'              SI
+ 24  Mercedes_Benz_SLR_McLaren_Hamann    Hamann        MB -> Mercedes Benz               'Mercedes-Benz SLR Hamann' -> igual (SIN CAMBIO)      SI
+ 19  Ferrari_599_Novitec_Rosso           NovitecRosso  Ferrari -> Ferrari                'Ferrari Novitec Rosso 599 GTB' -> igual (SIN CAMBIO) SI
+ 50  9ff_GT9                             9FF           Porsche -> Porsche                'Porsche 9ff GT9-R' -> '9ff GT9-R'                   SI
+
+RESUMEN DEL CRUCE
+- Internos que cambian: 0 de 17. El interno es la clave del mapa
+  y el renombre no lo toca (el script renombrar_originales.txt
+  solo reescribe el desc y el logo).
+- Logos que cambian: 3 de 17, los 3 Mercedes (MB -> Mercedes Benz).
+  Los otros 14 quedan en su misma casilla.
+- Visibles que cambian: 14 de 17. Sin cambio: Raptor (79),
+  SLR Hamann (24) y Novitec Rosso (19).
+- Autos que pierden el sub-logo: NINGUNO.
+
+LOS 3 MERCEDES (lo unico que cambia de fondo)
+----------------------------------------------
+MB_CLS_63 (AMG), Brabus_700_Biturbo (Brabus) y
+Mercedes_Benz_SLR_McLaren_Hamann (Hamann) cambian de casilla:
+antes estaban en "MB" y ahora van a "Mercedes Benz". La imagen
+que se muestra NO cambia: el sub-logo (AMG.png, Brabus.png,
+Hamann.png) sigue mandando sobre el logo de marca en el
+concesionario, el garage y las ofertas (los 3 sitios parcheados).
+Lo que cambia es DONDE aparece el auto en la lista de marcas:
+en la casilla "Mercedes Benz" en vez de "MB". La casilla "MB"
+desaparece porque eran los unicos 3 autos con ese logo.
+
+POR QUE EL SUB-LOGO SIGUE FUNCIONANDO (mecanismo)
+-------------------------------------------------
+SubLogo.imageFor(car, brandLogo) hace esto, en orden:
+  1) Saca el nombre con car.getCarName() por reflexion (el
+     INTERNO, intacto tras el renombre).
+  2) Busca ese nombre en el mapa (assets/sublogos.txt). Como el
+     interno no cambio, la entrada sigue ahi: MB_CLS_63=AMG,
+     Brabus_700_Biturbo=Brabus,
+     Mercedes_Benz_SLR_McLaren_Hamann=Hamann.
+  3) Si la entrada existe, devuelve el sub-logo. El brandLogo
+     (el logo de marca del registro) SOLO se usa como fallback
+     si el auto no tiene sub-logo o su imagen falta.
+El brandLogo NO es la clave de busqueda; solo es el plan B.
+
+EL FALLBACK DE LOS 3 MERCEDES
+-----------------------------
+Antes el fallback era "MB" (imagen MB.png, existe en el APK).
+Ahora es "Mercedes Benz". La imagen "Mercedes Benz.png" la crea
+el propio renombrar_originales.txt copiando MB.png (mismo
+contenido, solo cambia el nombre del archivo). Asi que el
+fallback sigue cubierto: si un dia faltara AMG.png, Brabus.png
+o Hamann.png, el auto mostraria el logo de Mercedes Benz, no
+una textura en blanco ni el logo viejo. La imagen del sub-logo
+(AMG.png, Brabus.png, Hamann.png) es independiente del logo de
+marca y el renombre no la toca.
+
+SITIOS SIN PARCHAR (RaceLobbyView y CarListPanel)
+-------------------------------------------------
+Esos dos sitios dibujan el logo de MARCA, no el sub-logo (no
+estan parcheados, igual que antes). Para los 3 Mercedes ahora
+mostraran "Mercedes Benz.png" (la copia de MB.png) en vez de
+"MB.png". Es coherente con el renombre y no rompe nada.
+
+RIESGO YA CONOCIDO (del renombre, no del sub-logo)
+--------------------------------------------------
+Los logros usan el texto del logo como clave (RaceView wonRace).
+Los 6 autos que cambian de logo (los 3 Mercedes + los 2 Alfa
+Romeo + el One-77) podrian no reconocerse como ya ganados. El
+sub-logo no afecta a los logros: imageFor solo cambia la imagen
+que se carga, no el texto del logo ni la clave.
+
+VERIFICACION (verificar_sublogos_tras_renombre.txt)
+--------------------------------------------------
+Se corre DESPUES del renombre, antes del build:
+  python3 trabajo/renombrar_originales.txt
+  python3 trabajo/verificar_sublogos_tras_renombre.txt
+  python3 trabajo/listar_carsbin_visible.txt dec_totalfix/assets/cars.bin
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+El verificador comprueba:
+  (a) los 17 internos del mapa existen en el cars.bin nuevo,
+  (b) las 14 imagenes de sub-logo estan en
+      dec_totalfix/assets/graphics/logos/ y pesan > 0,
+  (c) los 3 Mercedes tienen logo "Mercedes Benz" en el cars.bin
+      nuevo, con su visible nuevo,
+  (d) la imagen de fallback "Mercedes Benz.png" existe,
+  (e) el mapa horneado assets/sublogos.txt sigue con sus 17
+      lineas intactas (el renombre no lo toca),
+  (f) los 17 visibles nuevos coinciden con la tabla.
+Si algo no cuadra, el script lo dice claro, sale con error y
+NO toca nada: el cars.bin ya quedo escrito por el renombre,
+asi que para volver atras el mensaje indica el comando de
+restaurar (cp dec_totalfix/assets/cars.bin.antes_renombrar
+dec_totalfix/assets/cars.bin). No restaura solo: un fallo de
+imagen (por ejemplo que falte "Mercedes Benz.png") se arregla
+copiando la imagen, no restaurando el cars.bin.
+
+VERIFICAR EN JUEGO (tras instalar)
+----------------------------------
+Concesionario + garage, los 17 con sub-logo (que cada uno
+muestre su sub-logo, no el de marca) y las 3 casillas nuevas
+("Alfa Romeo", "Aston Martin", "Mercedes Benz"). En especial
+los 3 Mercedes: que esten en la casilla "Mercedes Benz" y que
+sigan mostrando AMG, Brabus y Hamann respectivamente.

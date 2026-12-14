@@ -1,0 +1,335 @@
+# GARAGE POR DEFECTO — 110 originales comprados (diseño, 6 dic 2026)
+# Investigación + diseño. NO instalar todavía. No se modificó dec_totalfix.
+
+## 1. LA LISTA DEFINITIVA DE LOS 110 ORIGINALES (idx + nombre interno)
+# Fuente: la limpia del 5 dic (cars.bin recortado de 130 a 110; los 20
+# horneados quitados estaban en idx 110-129). Verificada contra anclas
+# en memoria: One-77 idx 14, Evo X idx 35, E36 idx 39, Impreza P1 idx 42,
+# Tuatara idx 56, Golf GTI idx 9, Elise idx 4. No hay cars.bin en la VM
+# para re-verificarla directo; el listado definitivo debe confirmarse
+# con listar_autos.txt en la PC de Melissa antes de construir.
+  0 BMW_M3
+  1 MB_CLS_63
+  2 Porsche_911
+  3 Toyota_Supra
+  4 Lotus_Elise_111s
+  5 Dodge_Challenger_440
+  6 Renault_Clio
+  7 Mazda_RX8
+  8 Alfa_Romeo_GT
+  9 Golf_GTI
+ 10 Ford_Mustang_429
+ 11 Nissan_Skyline
+ 12 Lamborghini_Gallardo
+ 13 Alfa_Romeo_8C
+ 14 Aston_Martin_One_77
+ 15 BMW_M6
+ 16 Brabus_700_Biturbo
+ 17 Callaway_C16
+ 18 Ferrari_599_GTO
+ 19 Ferrari_599_Novitec_Rosso
+ 20 Audi_R8_V10_MTM_Biturbo
+ 21 Gumpert_Apollo_Sport
+ 22 Ford_GT
+ 23 Ford_RS200_Evolution
+ 24 Mercedes_Benz_SLR_McLaren_Hamann
+ 25 Koenigsegg_Agera_R
+ 26 Maserati_MC12_Corsa
+ 27 SSC_Ultimate_Aero_TT
+ 28 Bugatti_Veyron
+ 29 Enzo_Ferrari
+ 30 Saleen_S7
+ 31 Viper_SRT_10
+ 32 Hennessey_Venom_GT
+ 33 Nissan_GTR
+ 34 Audi_RS6
+ 35 Lancer_Evo_X
+ 36 Bugatti_Veyron_16_SS
+ 37 Carrera_GT
+ 38 Honda_NSX_Type_R
+ 39 BMW_E36
+ 40 Shelby_GT500
+ 41 Honda_Integra
+ 42 Impreza_P1
+ 43 Mustang_Cobra
+ 44 Corvette_ZR1
+ 45 Honda_S2000
+ 46 Zonda_R
+ 47 Dodge_Charger
+ 48 Dodge_SRT
+ 49 Lamborghini_Murcielago
+ 50 9ff_GT9
+ 51 Pontiac_Firebird
+ 52 Camaro_ZL1
+ 53 McLaren_F1
+ 54 Ferrari_FXX
+ 55 Pontiac_GTO
+ 56 Tuatara
+ 57 Saleen_S5S
+ 58 Mazda_RX7
+ 59 Nissan_370Z
+ 60 Nissan_370Z_Nismo
+ 61 BMW_M5_E60
+ 62 Mazda_MX5
+ 63 BMW_Z4_M
+ 64 CCX_Xmas
+ 65 Camaro_SS
+ 66 Scirocco
+ 67 Camaro_Challenge
+ 68 VW_R50
+ 69 xkrsp
+ 70 XJ220
+ 71 Nissan_Silvia
+ 72 BMW_M4
+ 73 Firestarter
+ 74 bmw_135i
+ 75 BMW X5M
+ 76 Dodge RAM SRT
+ 77 Ford Explorer Sport
+ 78 Ford F250 Super-Duty
+ 79 Ford F150 SVT Raptor
+ 80 GMC Yukon Denali
+ 81 Infinity FX50
+ 82 Nissan Patrol Y62
+ 83 Nissan Patrol Firetruck FH60
+ 84 Chevrolet Suburban Pickup (1955)
+ 85 Range Rover Sport Supercharged
+ 86 TAZ Hunter
+ 87 Bowler Nemesis
+ 88 Chevrolet Morrison 1950
+ 89 GMC Syclone
+ 90 Monster Truck
+ 91 Dummy
+ 92 Range Rover Evoque
+ 93 Land Rover Defender
+ 94 Halloween
+ 95 Chevrolet Silverado
+ 96 Chevrolet Tahoe
+ 97 Cashplay
+ 98 Daycab
+ 99 Peterbilt
+100 Hummer H3 Alpha
+101 Thor
+102 Toyota Sequoia
+103 Infiniti QX56
+104 Audi Q7
+105 Lexus LX570
+106 Hummer H3 Beta
+107 4Racer
+108 Godzilla
+109 Taiga
+
+## 2. MECANISMO DE PROPIEDAD (verificado en smali de la VM)
+# Archivos: ~/workspace/user/files/PlayerLayer.smali y CarLotView.smali
+# (referencias del 2 dic; el vivo puede diferir, verificar anclas).
+#
+# - Los autos comprados/poseídos viven en UNA sola lista:
+#   PlayerDataVariables.getPlayerCars() -> ArrayList<PlayerCarSetting>.
+#   Se llega por: App.get(PlayerDataHolder.class).getVar().getPlayerCars().
+# - hasPlayerCar(I)Z (PlayerLayer.smali:5121): recorre la lista y devuelve
+#   true si algún PlayerCarSetting tiene getCarType() == p1. O sea, un
+#   auto "está comprado" si hay un setting con su tipo (idx) en la lista.
+# - El GARAGE enumera LA LISTA, no todos los autos:
+#   getCarCount() (PlayerLayer:3209) = getPlayerCars().size().
+#   getNextCarSetting(I) (PlayerLayer:3245) camina la lista por getIdx().
+#   getSelectedCar() (PlayerLayer:4790) busca en la lista el setting con
+#   getIdx() == getPlayerSelectedCarIdx().
+#   getPlayerCar(I) (PlayerLayer:3339) usa PlayerDataHolder.getCarSetting(I).
+#   CONCLUSIÓN: enganchar solo hasPlayerCar NO basta; la lista misma
+#   debe contener un PlayerCarSetting por cada original, si no el garage
+#   no los muestra (su conteo es el tamaño de la lista).
+# - El ÚNICO sitio que añade a la lista es buyNewCar(Car;IIII) (PlayerLayer
+#   :2501): CarModelData.getCar(null, type) -> new PlayerCarSetting(car,
+#   findFreeIdx(0)) -> playerCars.add(idx, setting). Además cobra
+#   (PlayerApi.addPlayerCash(-p2), addPlayerRP(-p3), addPlayerVipChips),
+#   Statistics.carPurchased(), saveData(), Flurry (CAR_BUY...),
+#   checkOldRivaly() y AchievementApi.boughtCar(type).
+# - findFreeIdx(I)I (PlayerLayer:503, privado): el menor slot (idx) no
+#   usado por ningún setting. El idx es el slot del garage, DISTINTO del
+#   tipo del auto. ArrayList.add(idx, setting) exige idx <= size; con
+#   findFreeIdx eso se cumple.
+# - sellCar(II)V (PlayerLayer:5449): quita de la lista el setting con ese
+#   idx (y suma el dinero). O sea, vender SACA el auto de la lista.
+# - El CONCESIONARIO NO depende de la lista para mostrar autos:
+#   CarLotView construye mAvailableCars desde
+#   CarModelData.getAllCarSettings() (TODOS los autos), filtrando por
+#   marca/trackMode y excluyendo isHiddenFromShop(). La propiedad solo
+#   cambia el botón (COMPRAR vs CORRER/MI GARAGE) y el candado/desbloqueo.
+# - El guardado (playerDataApiB) está CIFRADO/OFUSCADO (verificado en la
+#   VM: playerDataApiB_sano.bin 8.703 B, 256 bytes distintos, sin nombres
+#   en claro ni en ASCII ni en UTF-16; patrón repetido que sugiere XOR de
+#   clave corta). NO se puede leer ni editar directo de forma fiable.
+#   PlayerLayer.saveData() es VACÍO (return-void) en esta versión; la
+#   persistencia real es PlayerDataApi.save(SerializeDataOutput), que el
+#   motor corre al salir/pausar. Por eso el parche NO debe apoyarse en
+#   saveData(): basta modificar la lista en memoria y el guardado propio
+#   del juego la serializa.
+# - getPlayerCar(I) (PlayerLayer:3339): si el setting es null Y la lista
+#   está vacía, imprime "NO CAR! Let's buy something". El juego espera
+#   al menos un auto en la lista.
+# - DealerGears.java (VM): ORIGINAL_COUNT = 110, BASE_COUNT = 110 (la
+#   frontera original/generado). Ya usa reflexión para
+#   CarModelData.getCarPreloaded(int) y Car.getCarName().
+
+## 3. CÓMO SABER CUÁLES ESTÁN HOY EN EL GARAGE (dato que falta)
+# - NO se puede sacar del guardado (cifrado, ver §2). run-as no funciona.
+# - Opciones fiables, en orden:
+#   (a) DIAGNÓSTICO EN JUEGO (recomendado): un método Java del mod que
+#       lea getPlayerCars() y saque los tipos (logcat, toast o archivo en
+#       /sdcard). Es el mismo patrón que el editor (CarEditor.extraNames)
+#       pero sobre la lista de poseídos. Con eso se obtiene la lista
+#       exacta antes/después del parche.
+#   (b) MANUAL: Melissa abre el garage y recorre los autos anotando
+#       cuáles están. Tedioso para 110, pero no exige build.
+# - IMPORTANTE: el parche NO necesita esta lista para funcionar (siembra
+#   TODOS los originales que falten, sean los que sean). Solo hace falta
+#   para la verificación antes/después y para que Melissa sepa cuáles le
+#   faltaban.
+
+## 4. DISEÑO DEL PARCHE (en el APK, no en el guardado)
+# Principio: desinstalar borra el guardado, así que la solución debe
+# estar EN EL CÓDIGO: cada vez que arranca la app, si falta un original
+# en la lista de poseídos, se añade. Idempotente (solo añade los que
+# faltan; no toca los que ya están, ni sus mejoras/tuneos).
+#
+# 4a. Clase Java nueva (patrón DealerGears): com.mod.GarageSeed
+#   - seedOriginals(): static, sin argumentos, sin retorno.
+#     1. vars = App.get(PlayerDataHolder.class).getVar()
+#     2. owned = vars.getPlayerCars()  (ArrayList<PlayerCarSetting>)
+#     3. Para type = 0..109 (BASE_COUNT = 110):
+#          si ningún setting en owned tiene getCarType() == type:
+#            car = CarModelData.getCar(null, type)   // como buyNewCar
+#            idx = menor entero >= 0 no usado como getIdx() en owned
+#                  (misma lógica que findFreeIdx, que es privado)
+#            setting = new PlayerCarSetting(car, idx)
+#            owned.add(idx, setting)
+#     4. NO cobra nada, NO toca Flurry, NO toca logros, NO llama a
+#        buyNewCar (esa es la función de compra, que NO se toca).
+#        NO llama a saveData() (es no-op); el guardado propio del
+#        juego serializa la lista al salir/pausar.
+#     5. Todo con try/catch: si algo falla (p. ej. CarModelData no
+#        listo), no se rompe el arranque; lo intenta de nuevo en el
+#        siguiente arranque.
+#   - Usar reflexión (patrón DealerGears) para getCar y el constructor
+#     de PlayerCarSetting, por si no son públicos desde com.mod.
+#     El instalador debe verificar en compilación (javac falla limpio
+#     si no son accesibles) y abortar sin instalar nada.
+#   - Solo type < 110. Creados/horneados (type >= 110) NO se tocan:
+#     ni se siembran ni se borran; sus settings (si los tienen) quedan.
+#
+# 4b. Gancho (smali): ModeSelectionView.initPins()
+#   - Archivo vivo (PC de Melissa):
+#     dec_totalfix/smali_classes2/com/creativemobile/engine/view/
+#     modeselection/ModeSelectionView.smali
+#     método: private initPins(Lcm/graphics/EngineInterface;)V
+#   - Por qué ahí: el menú principal es la primera pantalla tras
+#     arrancar; initPins corre al abrirlo, ANTES de que se pueda abrir
+#     el garage o el concesionario. Y el dato del jugador YA está
+#     cargado ahí (initCashBar, en la misma clase, lee getPlayerCash()
+#     y getPlayerRespectPoints() de PlayerDataVariables).
+#   - Parche: al final de initPins (antes del return-void), una llamada
+#     estática: invoke-static {}, Lcom/mod/GarageSeed;->seedOriginals()V
+#     Idempotente: si ya están los 110, el método no hace nada (solo un
+#     escaneo rápido de la lista).
+#   - El instalador debe verificar las anclas en el smali VIVO y
+#     abortar limpio si no cuadran (la copia de la VM es del 2 dic).
+#   - Alternativas si ModeSelectionView no cuadra:
+#       * CarLotView.init() — solo cubre el concesionario; el garage
+#         abierto directo desde el menú no sembraría. Peor.
+#       * PlayerLayer.getBaseCar() / getSelectedCar() — se llaman
+#         durante iteraciones/dibujo; mutar la lista ahí arriesga
+#         ConcurrentModificationException. No recomendado.
+#
+# 4c. Persistencia (por qué sobrevive a desinstalar/reinstalar)
+#   - Al desinstalar se borra el guardado (playerDataApiB) y la lista
+#     vuelve a estar vacía (o con los autos iniciales del juego).
+#   - Al reinstalar y arrancar, initPins corre y seedOriginals() vuelve
+#     a añadir los 110 originales que faltan. Quedan en el garage "por
+#     defecto" sin que Melissa tenga que comprarlos.
+#   - El guardado propio del juego (PlayerDataApi.save) escribe la
+#     lista sembrada, así que entre arranques no hace falta re-sembrar
+#     (la segunda vez el escaneo no encuentra faltantes y no hace nada).
+
+## 5. RIESGOS Y VERIFICACIÓN
+# RIESGOS:
+#  R1. VENDER Y QUE VUELVA. Si Melissa vende un original, al siguiente
+#      arranque seedOriginals() lo vuelve a añadir (porque falta). O sea,
+#      no se puede vender un original de forma permanente. DECISIÓN:
+#      se acepta como "por defecto" (es lo que pidió: que estén ahí
+#      siempre). Alternativa (no recomendada de inicio): una bandera
+#      "ya sembrado una vez por guardado" para sembrar solo la primera
+#      vez; eso dejaría vender después, pero si se borra el guardado
+#      vuelve a sembrar (correcto) y si un original nuevo apareciera
+#      después no se sembraría. Dejar la decisión a Melissa.
+#  R2. LÍMITE DE COMPRADOS (el más serio). No está verificado si el juego
+#      tiene un tope de autos en el garage (la memoria ya advierte que
+#      "el límite de comprados amenaza ese plan" de meter muchos autos).
+#      Sembrar 110 originales + los que ya tenga puede chocar con ese
+#      tope (si existe). ANTES de instalar, contar cuántos autos tiene
+#      hoy en el garage (diagnóstico §3) y probar con un subconjunto
+#      pequeño primero (p. ej. sembrar solo 3-5 originales que falten y
+#      ver que el garage los muestra y el juego no se rompe).
+#  R3. DUPLICADOS. Mitigado: antes de añadir se comprueba hasPlayerCar
+#      (ningún setting con ese tipo). Además el idx se toma con
+#      findFreeIdx (slot único). Si por un bug se duplicara un tipo, el
+#      garage mostraría el auto dos veces (dos slots). El instalador y
+#      la verificación en juego deben comprobar que no hay duplicados.
+#  R4. CONCURRENCIA. Mitigado por el gancho (initPins es un momento
+#      tranquilo, no durante un dibujo ni una iteración de la lista).
+#      Aun así, seedOriginals() debe sincronizar sobre la lista o
+#      copiarla antes de iterar, por si otro hilo la está recorriendo.
+#  R5. BOTONES DEL CONCESIONARIO. Tras sembrar, hasPlayerCar(type) es
+#      true para los 110, así que el concesionario debe mostrar
+#      CORRER/MI GARAGE (no COMPRAR) y ocultar el botón de desbloqueo
+#      en los premium (One-77). Verificar en juego, sobre todo el
+#      One-77 (premium) y un 4x4 (p. ej. Peterbilt idx 99). Si el botón
+#      de desbloqueo siguiera apareciendo, hay que revisar setupUnlockButtons.
+#  R6. AUTO SELECCIONADO. La siembra no cambia getPlayerSelectedCarIdx.
+#      Si el seleccionado actual es inválido (p. ej. un horneado borrado
+#      en la limpia), eso ya pasaba antes; no lo arregla ni lo empeora.
+#      En un guardado fresco, verificar que el auto que muestra el
+#      garage al abrir es uno válido (el idx por defecto debe caer en
+#      un original sembrado).
+#  R7. RENDIMIENTO Y TAMAÑO DEL GUARDADO. Sembrar son 110 getCar() +
+#      110 constructores en el primer arranque (sin texturas: getCar
+#      con EngineInterface null devuelve el modelo; las texturas se
+#      cargan al mostrarse). Debe ser rápido, pero verificar que el
+#      arranque no se pega. El guardado crece (~110 settings con sus
+#      mejoras/decal); verificar que sigue cargando bien.
+#  R8. CREADOS/HORNEADOS. No se tocan (type >= 110 fuera del bucle).
+#      Pero ojo: sus slots (idx) se asignan con findFreeIdx; tras
+#      sembrar 110 originales, los slots 0-109 están ocupados, así que
+#      un creado nuevo toma slot >= 110. Eso es correcto (el slot es
+#      independiente del tipo), pero verificar que crear/comprar un
+#      generado tras la siembra sigue funcionando.
+#  R9. EL MOD DE MUCHO DINERO NO SE TOCA. La siembra no cobra, no
+#      desbloquea y no toca la compra. La función de compra eliminada
+#      sigue eliminada. El dinero/RP/VIP no cambian.
+#
+# VERIFICACIÓN EN JUEGO (tras instalar):
+#  V1. Desinstalar la app (SOLO para esta prueba, con respaldo del
+#      guardado si hace falta) y reinstalar el APK con el parche.
+#      Al abrir, el garage debe tener los 110 originales (contar con
+#      getCarCount o recorriendo el garage; el primero que se ve y el
+#      último, Taiga idx 109, deben estar).
+#  V2. En el concesionario, un original (p. ej. One-77) debe decir
+#      MI GARAGE (no COMPRAR) y no debe pedir desbloqueo ni cobrar.
+#  V3. Un 4x4 (p. ej. Peterbilt) debe estar en el garage y correrse.
+#  V4. Comprar/crear un auto nuevo tras la siembra sigue funcionando
+#      (no se rompe el slot ni se duplica).
+#  V5. Cerrar y reabrir la app: los 110 siguen ahí (el guardado los
+#      persistió) y no hay duplicados.
+#  V6. Vender un original (si Melissa quiere probar el R1): al
+#      reabrir, vuelve a aparecer (comportamiento esperado por defecto).
+#
+# ARCHIVOS VIVOS A LEER EN LA PC DE MELISSA PARA CONSTRUIR:
+#  - dec_totalfix/smali_classes2/com/creativemobile/engine/view/
+#    modeselection/ModeSelectionView.smali (initPins, initCashBar)
+#  - dec_totalfix/smali_classes2/com/creativemobile/engine/view/
+#    PlayerLayer.smali (hasPlayerCar, buyNewCar, findFreeIdx,
+#    getCarCount, getSelectedCar, getPlayerCar)
+#  - dec_totalfix/smali_classes2/com/creativemobile/engine/view/
+#    CarLotView.smali (constructor mAvailableCars, setShopButtons,
+#    setupUnlockButtons)
+#  - trabajo/DealerGears.java (patrón de reflexión y BASE_COUNT=110)
+#  - trabajo/listar_autos.txt (confirmar la lista de 110 en cars.bin)

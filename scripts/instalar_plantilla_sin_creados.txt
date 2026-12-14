@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Parche: la AUTO-PLANTILLA no toma en cuenta los autos creados (TotalFix).
+
+PROBLEMA (verificado en juego 5 dic): al crear un auto, la plantilla
+automatica se elige por peso/potencia (la mas cercana). En la ronda 1
+la plantilla fue el Silver Race (horneado); en la ronda 2, como el
+05 RR recien creado ya existia con los valores exactos, la
+auto-plantilla lo tomo a el y el tamano salio distinto. Cada auto
+creado se vuelve candidato a plantilla en la siguiente ronda.
+
+PARCHE (en CarForm.smali, en pickTemplate y pickCamionTemplate): en el
+bucle, tras CarBuilder.rec, si el indice del auto es >=
+DealerGears.BASE_COUNT (originales + horneados = base), se salta ese
+registro (es un creado). Los creados viven en cars_extra.bin a partir
+de BASE_COUNT; el indice posicional coincide con DealerGears.getCarType
+= BASE_COUNT + i. El TemplatePicker MANUAL no cambia (ese solo lista
+cars.bin: originales + horneados, nunca mostro creados).
+
+No compila Java (no hace falta clase nueva; el chequeo usa
+DealerGears.BASE_COUNT, que ya existe). Parsea el CarForm.smali REAL
+de dec_totalfix en tiempo de ejecucion y aborta limpio si no encuentra
+las anclas (no parchea a ciegas). Idempotente.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_plantilla_sin_creados.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, re
+
+SKIP_LABEL = ":cond_created_skip"
+BACKUP_SUFFIX = ".antes_sincreados"
+DEST = "dec_totalfix/smali_classes5/com/mod"
+CARFORM = os.path.join(DEST, "CarForm.smali")
+DEALERGEARS = os.path.join(DEST, "DealerGears.smali")
+
+def fail(msg):
+    print("ERROR:", msg)
+    sys.exit(1)
+
+def es_codigo(ln):
+    s = ln.strip()
+    return bool(s) and not s.startswith(".line") and not s.startswith("#")
+
+def reg_num(r):
+    m = re.match(r'^[vp](\d+)$', r.strip())
+    return int(m.group(1)) if m else None
+
+def move_instr(mn_base, dst, src):
+    """move / move-object con la forma correcta segun los registros
+    (move si ambos < v16, move/from16 si alguno es >= v16)."""
+    nd = reg_num(dst)
+    ns = reg_num(src)
+    if nd is None or ns is None:
+        return mn_base + " " + dst + ", " + src
+    if nd >= 16 or ns >= 16:
+        return mn_base + "/from16 " + dst + ", " + src
+    return mn_base + " " + dst + ", " + src
+
+def parse_regs_braces(line):
+    m = re.search(r'\{([^}]+)\}', line)
+    if not m:
+        return None
+    return [r.strip() for r in m.group(1).split(',') if r.strip()]
+
+def find_method(lines, signature):
+    """(inicio, fin) del cuerpo del metodo: tras .method, antes de .end method."""
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.strip() == signature:
+            start = i
+            break
+    if start is None:
+        return None
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip() == ".end method":
+            return (start + 1, j)
+    return None
+
+def siguiente_codigo(lines, i, end):
+    while i < end:
+        if es_codigo(lines[i]):
+            return i
+        i += 1
+    return None
+
+def method_needs_patch(lines, signature):
+    rng = find_method(lines, signature)
+    if rng is None:
+        return None
+    b, e = rng
+    cuerpo = "\n".join(lines[b:e])
+    return ("DealerGears;->BASE_COUNT" not in cuerpo
+            and SKIP_LABEL not in cuerpo)
+
+def patch_method(lines, signature, nombre):
+    """Parchea un metodo pick* en `lines`. True si parcheo, False si ya estaba."""
+    rng = find_method(lines, signature)
+    if rng is None:
+        fail("no se encontro el metodo " + nombre + " (" + signature + ") en CarForm.smali")
+    b, e = rng
+    cuerpo = "\n".join(lines[b:e])
+    if "DealerGears;->BASE_COUNT" in cuerpo or SKIP_LABEL in cuerpo:
+        print("  (" + nombre + " ya estaba parcheado)")
+        return False
+
+    # 1. Cabeza del bucle: :goto_0 -> if-ge vIDX, vCNT, :cond_X
+    idx_reg = cnt_reg = None
+    for i in range(b, e):
+        if lines[i].strip() == ":goto_0":
+            j = siguiente_codigo(lines, i + 1, e)
+            if j is None:
+                fail(nombre + ": no hay instruccion tras :goto_0")
+            m = re.match(r'\s*if-ge\s+(\S+),\s*(\S+),\s*(\S+)', lines[j])
+            if not m:
+                fail(nombre + ": tras :goto_0 no hay if-ge (linea " + str(j + 1) + ": " + lines[j].strip() + ")")
+            idx_reg, cnt_reg = m.group(1), m.group(2)
+            break
+    if idx_reg is None:
+        fail(nombre + ": no se encontro :goto_0 con if-ge")
+    if reg_num(idx_reg) is None or reg_num(idx_reg) >= 16:
+        fail(nombre + ": el indice del bucle (" + idx_reg + ") no es un registro v0-v15")
+
+    # 2. Llamada a CarBuilder.rec + move-result-object
+    rec_reg = off_reg = None
+    rec_i = None
+    for i in range(b, e):
+        if "CarBuilder;->rec([BI)" in lines[i]:
+            regs = parse_regs_braces(lines[i])
+            if not regs or len(regs) != 2:
+                fail(nombre + ": no se pudieron parsear los registros del rec")
+            off_reg = regs[1]
+            j = siguiente_codigo(lines, i + 1, e)
+            m = re.match(r'\s*move-result-object\s+(\S+)', lines[j]) if j is not None else None
+            if not m:
+                fail(nombre + ": tras el rec no hay move-result-object")
+            rec_reg = m.group(1)
+            rec_i = i
+            break
+    if rec_reg is None:
+        fail(nombre + ": no se encontro CarBuilder.rec")
+    if reg_num(rec_reg) is None or reg_num(rec_reg) >= 16:
+        fail(nombre + ": el registro del Rec (" + rec_reg + ") no es un registro v0-v15")
+
+    # 3. :cond_0 tras if-nez vREC, :cond_0; el primer iget tras :cond_0
+    #    usa un registro temporal muerto (lo sobreescribe el propio iget).
+    cond0_i = None
+    tmp_reg = None
+    for i in range(rec_i, e):
+        if re.search(r'if-nez\s+' + re.escape(rec_reg) + r',\s*:cond_0', lines[i]):
+            for k in range(i + 1, min(i + 6, e)):
+                if lines[k].strip() == ":cond_0":
+                    cond0_i = k
+                    break
+            break
+    if cond0_i is None:
+        fail(nombre + ": no se encontro :cond_0 tras el if-nez del rec")
+    j = siguiente_codigo(lines, cond0_i + 1, e)
+    m = None
+    if j is not None:
+        m = re.match(r'\s*iget\s+(\S+),\s*' + re.escape(rec_reg) +
+                     r',\s*Lcom/mod/CarBuilder\$Rec;->descEnd:I', lines[j])
+    if not m:
+        fail(nombre + ": tras :cond_0 no hay iget descEnd con " + rec_reg)
+    tmp_reg = m.group(1)
+    if reg_num(tmp_reg) is None or reg_num(tmp_reg) >= 16:
+        fail(nombre + ": el registro temporal (" + tmp_reg + ") no es un registro v0-v15")
+    for r in (idx_reg, cnt_reg, rec_reg, off_reg):
+        if tmp_reg == r:
+            fail(nombre + ": el registro temporal " + tmp_reg + " es un registro vivo (" + r + ")")
+
+    # 4. Etiqueta de incremento: add-int/lit8 vIDX, vIDX, 0x1
+    inc_i = None
+    for i in range(b, e):
+        if re.match(r'\s*add-int/lit8\s+' + re.escape(idx_reg) + r',\s*' +
+                    re.escape(idx_reg) + r',\s*0x1\s*$', lines[i]):
+            if inc_i is not None:
+                fail(nombre + ": hay mas de un incremento de " + idx_reg)
+            inc_i = i
+    if inc_i is None:
+        fail(nombre + ": no se encontro el incremento de " + idx_reg)
+    inc_label = None
+    for k in range(inc_i - 1, b - 1, -1):
+        s = lines[k].strip()
+        if s.startswith(":") and " " not in s and "\t" not in s:
+            inc_label = s
+            break
+        if es_codigo(lines[k]):
+            fail(nombre + ": no se encontro etiqueta antes del incremento")
+    if inc_label is None:
+        fail(nombre + ": no se encontro etiqueta antes del incremento")
+    # El bloque de incremento debe terminar con un goto a :goto_0.
+    goto_ok = False
+    restores = []
+    for k in range(inc_i, e):
+        s = lines[k].strip()
+        if s.startswith(":") and k != inc_i:
+            break
+        if re.match(r'goto(/16)?\s+:goto_0\s*$', s):
+            goto_ok = True
+        m2 = re.match(r'(move(?:-object)?(?:/from16)?)\s+(\S+),\s*(\S+)\s*$', s)
+        if m2:
+            mn, dst, src = m2.group(1), m2.group(2), m2.group(3)
+            if tmp_reg in (dst, src):
+                fail(nombre + ": el temporal " + tmp_reg + " aparece en un restore del incremento")
+            restores.append((mn, dst, src))
+    if not goto_ok:
+        fail(nombre + ": el bloque de incremento (" + inc_label + ") no termina con goto a :goto_0")
+
+    # 5. Insertar el chequeo justo tras la etiqueta :cond_0.
+    chequeo = [
+        "    sget " + tmp_reg + ", Lcom/mod/DealerGears;->BASE_COUNT:I",
+        "    if-ge " + idx_reg + ", " + tmp_reg + ", " + SKIP_LABEL,
+    ]
+    lines[cond0_i + 1:cond0_i + 1] = chequeo
+
+    # 6. Anadir el bloque de salto antes del .end method del metodo.
+    rng2 = find_method(lines, signature)
+    if rng2 is None:
+        fail(nombre + ": se perdio el metodo tras insertar el chequeo (no deberia pasar)")
+    _, e2 = rng2
+    bloque = ["    " + SKIP_LABEL]
+    if off_reg == rec_reg:
+        # El Rec ES el offset (pickTemplate): el iget escribe directo
+        # en el, que pasa a ser el offset del siguiente registro.
+        bloque.append("    iget " + rec_reg + ", " + rec_reg + ", Lcom/mod/CarBuilder$Rec;->end:I")
+    else:
+        bloque.append("    iget " + tmp_reg + ", " + rec_reg + ", Lcom/mod/CarBuilder$Rec;->end:I")
+        bloque.append("    " + move_instr("move", off_reg, tmp_reg))
+    for (mn, dst, src) in restores:
+        # El incremento restaura dst desde src; antes de saltar a el,
+        # guardar src = dst (igual que hace el camino de rechazo original).
+        base_mn = mn.replace("/from16", "")
+        bloque.append("    " + move_instr(base_mn, src, dst))
+    bloque.append("    goto/16 " + inc_label)
+    bloque.append("")
+    lines[e2:e2] = bloque
+    print("  OK: " + nombre + " parcheado (indice=" + idx_reg + ", rec=" + rec_reg +
+          ", temp=" + tmp_reg + ", incremento=" + inc_label + ")")
+    return True
+
+print("== Parche: auto-plantilla sin creados ==")
+if not os.path.exists(DEALERGEARS):
+    fail("no se encontro " + DEALERGEARS)
+dg = open(DEALERGEARS, encoding="utf-8").read()
+if "BASE_COUNT:I" not in dg:
+    fail("DealerGears.smali no tiene el campo BASE_COUNT (DealerGears desactualizado?)")
+print("  DealerGears.BASE_COUNT OK")
+
+if not os.path.exists(CARFORM):
+    fail("no se encontro " + CARFORM)
+src = open(CARFORM, encoding="utf-8").read()
+lineas = src.split("\n")
+targets = [
+    (".method static pickCamionTemplate([BIF[I)Ljava/lang/String;", "pickCamionTemplate"),
+    (".method static pickTemplate([BIF[IZ)Ljava/lang/String;", "pickTemplate"),
+]
+necesita = []
+for sig, nombre in targets:
+    r = method_needs_patch(lineas, sig)
+    if r is None:
+        fail("no se encontro el metodo " + nombre + " (" + sig + ") en CarForm.smali")
+    if r:
+        necesita.append((sig, nombre))
+if not necesita:
+    print("  (ya estaba parcheado en ambos metodos)")
+else:
+    bak = CARFORM + BACKUP_SUFFIX
+    if not os.path.exists(bak):
+        shutil.copy2(CARFORM, bak)
+        print("  Respaldo CarForm.smali:", bak)
+    else:
+        print("  Respaldo CarForm.smali ya existe:", bak)
+    cambio = False
+    for sig, nombre in targets:
+        cambio |= patch_method(lineas, sig, nombre)
+    if cambio:
+        open(CARFORM, "w", encoding="utf-8").write("\n".join(lineas))
+
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("La auto-plantilla ya no toma en cuenta los autos creados (solo base:")
+print("originales + horneados). El TemplatePicker manual no cambia (ese solo")
+print("lista cars.bin, nunca mostro creados).")

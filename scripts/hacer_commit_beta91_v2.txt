@@ -1,0 +1,333 @@
+#!/bin/bash
+# Commit beta 9.1 (10 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-9.1/:
+#  - el APK construido (Drag Racing Extended beta 9.1.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+#  - datos del telefono: cars_extra.bin, dealer_gears.txt y
+#    sublogos.txt (los creados viven ahi, no en el APK; si el
+#    telefono no esta conectado, se avisa y el commit sigue)
+#  - v2: tambien las imagenes de los creados
+#    (/sdcard/addcars/assets/) y los logos externos
+#    (/sdcard/addlogo/), que tampoco estan en el APK. Sin
+#    esto, restaurar la 9.1 dejaba los 19 creados sin imagen.
+# Reemplaza a la beta 9.0 fix.
+# Pre-vuelo: verifica que fix3 Lanczos, calcScroll, ESTIRAR y
+# RECORTAR AIRE esten en dec_totalfix, y que el APK construido
+# traiga el codigo nuevo, ANTES de copiar nada al respaldo.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta91.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-9.1"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 9.1 =="
+# 0) pre-vuelo: fix3 Lanczos-3 en dec_totalfix
+SMALI="dec_totalfix/smali_classes5/com/mod/CarEditor.smali"
+SMALI_VIEW="dec_totalfix/smali_classes5/com/mod/CarEditorView.smali"
+SMALI_DIR="dec_totalfix/smali_classes5/com/mod"
+if [ ! -f "$SMALI.antes_guardar_fix3" ]; then
+  echo "ERROR: no existe $SMALI.antes_guardar_fix3 (respaldo del fix3)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+for METODO in remuestrearLanczos lanczosResample lanczosK; do
+  if ! grep -q "$METODO" "$SMALI"; then
+    echo "ERROR: no se ve $METODO en CarEditor.smali (falta el fix3)."
+    echo "No se toca el respaldo."
+    exit 1
+  fi
+done
+if grep -q "setFilterBitmap" "$SMALI"; then
+  echo "ERROR: CarEditor.smali todavia trae setFilterBitmap (bilineal viejo)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+echo "Pre-vuelo OK: fix3 Lanczos-3 presente en dec_totalfix"
+# 0b) pre-vuelo: el fix calcScroll tiene que SEGUIR presente
+SMALI2="dec_totalfix/smali_classes2/com/creativemobile/engine/view/BrandListView.smali"
+if ! grep -q "add-int/lit8 v0, v0, 0x2" "$SMALI2"; then
+  echo "ERROR: no se ve el fix de calcScroll (+2) en BrandListView.smali."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+echo "Pre-vuelo OK: fix calcScroll sigue presente en dec_totalfix"
+# 0c) pre-vuelo: modo ESTIRAR en dec_totalfix
+if [ ! -f "$SMALI.antes_estirar" ]; then
+  echo "ERROR: no existe $SMALI.antes_estirar (respaldo del ESTIRAR)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+if [ ! -f "$SMALI_DIR/CarEditor\$10.smali" ]; then
+  echo "ERROR: no existe CarEditor\$10.smali (listener del ESTIRAR)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+for MARCA in setModoEstirar getEditSx "largo x"; do
+  if ! grep -q "$MARCA" "$SMALI_VIEW"; then
+    echo "ERROR: no se ve $MARCA en CarEditorView.smali (falta el ESTIRAR)."
+    echo "No se toca el respaldo."
+    exit 1
+  fi
+done
+echo "Pre-vuelo OK: modo ESTIRAR presente en dec_totalfix"
+# 0d) pre-vuelo: boton RECORTAR AIRE en dec_totalfix
+if [ ! -f "$SMALI.antes_recortar" ]; then
+  echo "ERROR: no existe $SMALI.antes_recortar (respaldo del RECORTAR AIRE)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+if [ ! -f "$SMALI_DIR/CarEditor\$11.smali" ]; then
+  echo "ERROR: no existe CarEditor\$11.smali (listener del RECORTAR AIRE)."
+  echo "No se toca el respaldo."
+  exit 1
+fi
+for MARCA in recortarAire isRecortado "AIRE recortado"; do
+  if ! grep -q "$MARCA" "$SMALI_VIEW"; then
+    echo "ERROR: no se ve $MARCA en CarEditorView.smali (falta el RECORTAR AIRE)."
+    echo "No se toca el respaldo."
+    exit 1
+  fi
+done
+echo "Pre-vuelo OK: boton RECORTAR AIRE presente en dec_totalfix"
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 1b) verificar que el APK construido trae el codigo nuevo, ANTES
+# de copiar nada al respaldo (lanczos del fix3, "largo x" del
+# ESTIRAR y recortarAire del RECORTAR AIRE tienen que salir en
+# el dex).
+DEXTXT=$(unzip -p Drag_racing_totalfix.apk 'classes*.dex' | strings)
+for PATRON in lanczos "largo x" recortarAire; do
+  if ! echo "$DEXTXT" | grep -q "$PATRON"; then
+    echo "ERROR: el APK construido no trae $PATRON."
+    echo "No se toca el respaldo."
+    exit 1
+  fi
+done
+echo "APK verificado: trae Lanczos, ESTIRAR y RECORTAR AIRE"
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 9.1.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 9.1.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) respaldar datos del telefono (creados). No aborta si adb no esta.
+echo "== Datos del telefono (creados) =="
+adb pull /sdcard/addcars/cars_extra.bin "$RESPALDO/cars_extra.bin" \
+  && echo "cars_extra.bin: $(stat -c%s "$RESPALDO/cars_extra.bin") B" \
+  || echo "AVISO: no se pudo bajar cars_extra.bin (telefono no conectado?)"
+adb pull /sdcard/addcars/assets/dealer_gears.txt "$RESPALDO/dealer_gears.txt" \
+  && echo "dealer_gears.txt respaldado" \
+  || echo "AVISO: no se pudo bajar dealer_gears.txt"
+adb pull /sdcard/addcars/sublogos.txt "$RESPALDO/sublogos.txt" \
+  && echo "sublogos.txt respaldado" \
+  || echo "AVISO: no se pudo bajar sublogos.txt (puede no existir todavia)"
+# 4b) v2: imagenes de los creados y logos externos. Van en
+# telefono/ para no mezclarlos con dec_totalfix. adb pull de
+# una carpeta sobre un destino existente fusiona y sobrescribe
+# archivos con el mismo nombre, asi que re-correrlo actualiza.
+mkdir -p "$RESPALDO/telefono"
+adb pull /sdcard/addcars/assets "$RESPALDO/telefono/" \
+  && echo "imagenes de creados: $(find "$RESPALDO/telefono/assets" -type f | wc -l) archivos en telefono/assets/" \
+  || echo "AVISO: no se pudieron bajar las imagenes de /sdcard/addcars/assets/"
+adb pull /sdcard/addlogo "$RESPALDO/telefono/" \
+  && echo "logos externos: $(find "$RESPALDO/telefono/addlogo" -type f | wc -l) archivos en telefono/addlogo/" \
+  || echo "AVISO: no se pudieron bajar los logos de /sdcard/addlogo/"
+# 5) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 9.1 (10 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos
+originales. Reemplaza a la beta 9.0 fix. Base: beta 9.0 fix +
+fix3 Lanczos-3 + fix del recorrido (calcScroll) + modo ESTIRAR
++ boton RECORTAR AIRE del editor.
+
+LO NUEVO DESDE LA BETA 9.0 FIX:
+
+1) FIX3 LANCZOS-3 DEL GUARDAR DEL EDITOR (8 dic, INSTALADO;
+   la nitidez en juego sigue pendiente de una prueba dedicada).
+   - Bug: al cambiar el tamano de un auto en el editor (mas
+     grande o mas chico), el PNG guardado quedaba algo borroso.
+   - Causa: el GUARDAR remuestreaba con filtro bilineal y el
+     juego vuelve a escalar el sprite al dibujarlo: doble
+     remuestreo.
+   - Fix (instalar_careditor_guardar_fix3.txt, marca
+     careditor_guardar_fix3): el transform del GUARDAR ahora
+     usa remuestrearLanczos (Lanczos-3 en Java puro), en vez
+     del bilineal. El re-sellado de pixelitos (reSellarBorde)
+     queda intacto y sigue corriendo despues del remuestreo.
+   - Instalado 8 dic 09:21 (pre-vuelo OK, 14 clases), build
+     FIRMA_OK 09:24 (APK 52,043,753 B), verificado por
+     strings que los 3 metodos estan en el dex, install
+     Success 09:27.
+   - En juego 10 dic Melissa probo el editor (ESTIRAR y
+     RECORTAR AIRE, que ejercitan el GUARDAR): "todo bien".
+     La nitidez al cambiar tamano, a fondo, sigue pendiente
+     de una prueba dedicada.
+
+2) MODO ESTIRAR DEL EDITOR (10 dic, INSTALADO Y VERIFICADO
+   EN JUEGO).
+   - Peticion de Melissa: poder estirar/achatar el auto a lo
+     largo (X) y a lo alto (Y), escala NO uniforme (sx, sy
+     independientes), no solo la escala uniforme del pinch.
+   - Boton ESTIRAR en la barra, excluyente con NITRO, RUEDA F
+     y RUEDAS. En ese modo, arrastrar con 1 dedo: en
+     horizontal cambia el largo (sx) y en vertical el alto
+     (sy), factor multiplicativo por cada 300 px, clamp
+     0.2-3.0 por eje. Lectura en vivo "largo x1.20 alto
+     x0.90".
+   - GUARDAR remuestrea el _Detail.png con (sxT = s*sx,
+     syT = s*sy) via Lanczos-3 y transforma el fx (X x sx,
+     Y x sy). Las ruedas se quedan REDONDAS (wheelD con s,
+     sin cambio; solo se mueven sus centros) y el nitro se
+     mueve con el cuerpo.
+   - Instalador: instalar_careditor_estirar.txt (marca
+     careditor_estirar; 14 clases, 15 smali, listener nuevo
+     CarEditor$10). Instalado 10 dic 17:08 (pre-vuelo OK),
+     build FIRMA_OK 17:08 (APK 52,043,753 B), install
+     Success 1,446 ms 17:10.
+   - Verificado en juego 10 dic (Melissa: "todo bien").
+
+3) BOTON RECORTAR AIRE DEL EDITOR (10 dic, INSTALADO Y
+   VERIFICADO EN JUEGO).
+   - Peticion de Melissa: cortar el aire/relleno transparente
+     del PNG sin cortar el tamano del contenido/auto en si.
+   - Boton RECORTAR AIRE en la barra (despues del ESTIRAR),
+     de ACCION (no modo). Recorta el _Detail.png al bbox del
+     contenido (umbral alfa > 10, el mismo del juego) + 2 px
+     de margen por lado (MARGEN_RECORTE = 2, una sola
+     constante si se quiere otro margen). Los pixelitos de la
+     llave de oro (alfa 12-25) son contenido y definen el
+     borde, NO se quitan.
+   - Desplaza todas las coords del fx por el origen del
+     recorte (ruedas X1/Y1/X2/Y2 y d1/d2, nitro); wheelD sin
+     cambio. El auto en pantalla NO salta (la escala comun
+     sigue atada al lienzo original). El tamano en juego no
+     cambia porque el bbox del contenido es el mismo, solo
+     el lienzo queda ajustado.
+   - Se aplica al estado de TRABAJO (bitmap + fx en memoria):
+     GUARDAR lo escribe, RESTAURAR lo descarta. "Sin
+     cambios" tiene en cuenta el recorte. Toast al recortar:
+     "Aire recortado: lienzo 400x162 -> 346x130"; sin aire:
+     "Sin aire que recortar".
+   - Instalador: instalar_careditor_recortar.txt (marca
+     careditor_recortar; 15 clases, 16 smali, listener nuevo
+     CarEditor$11). La v1 fallo el pre-vuelo en la PC de
+     Melissa porque el ancla sComun incluia el comentario
+     "// carroceria." que en su archivo vivo dice otra cosa;
+     la v2 ancla solo la linea de codigo y el pre-vuelo
+     respeta el flag de los pares de solo comentario.
+     LECCION: los anclas no deben depender de texto de
+     comentario.
+   - Instalado (v2) 10 dic 17:51 (pre-vuelo OK), build
+     FIRMA_OK 17:52 (APK 52,043,753 B), install Success
+     918 ms 17:53.
+   - Verificado en juego 10 dic (Melissa: "todo bien").
+EOF
+
+cat >> "$RESPALDO/cambios.txt" <<'EOF'
+
+4) CORRECCION DE LA EXPLICACION DEL BUG DE MARCHAS DEL
+   CARBUILDER (la de la beta 9.0 fix estaba mal).
+   - La beta 9.0 fix decia que el CarBuilder del APK instalado
+     era viejo (sin la division). ESO ES FALSO.
+   - La causa real (verificada en el smali vivo de
+     dec_totalfix, lineas 330-430): en la rama de marchas
+     distintas a la plantilla, el codigo calcula v12 =
+     marchas - 1, pero si es distinto de cero salta a
+     :gears1_fix y pone el denominador del exponente en 1.
+     O sea, para cualquier numero de marchas valido, el
+     exponente efectivo es i/1, no i/(marchas-1). La formula
+     del fuente (con la division) NO es la que corre en el
+     juego.
+   - Confirmado en juego: Jetta VR6 (5 marchas, plantilla
+     RX8 de 6) salio [3.815, 0.787, 0.1624, 0.0335, 0.0069]
+     (en picada, paso ~4.847x) y se arreglo a mano
+     [3.815, 2.5711, 1.7327, 1.1678, 0.787]; el Tushek con
+     5 marchas tambien siguio cayendo (7 dic 11:19).
+   - Workaround vigente: usar plantilla con el mismo numero
+     de marchas (el builder copia las marchas reales) o crear
+     y enderezar en el tuner (al guardar, el tuner reescribe
+     las marchas arregladas en cars_extra.bin, asi que el
+     horneado las lleva como default).
+   - PENDIENTE: parchear la rama :gears1_fix del CarBuilder
+     vivo para conservar el denominador (marchas - 1) y solo
+     proteger el caso cero, con respaldo y confirmacion;
+     luego crear un auto con marchas distintas a su plantilla
+     y verificar el registro.
+
+5) AUTOS CREADOS EN ESTA VERSION (viven en cars_extra.bin del
+   telefono, NO en el APK; su estado se respalda en este commit
+   en cars_extra.bin, dealer_gears.txt y sublogos.txt, y sus
+   imagenes y los logos externos en telefono/assets/ y
+   telefono/addlogo/).
+   - Experimento del 9 dic: 21 autos antes horneados pasados
+     como CREADOS al APK actual (sin hornear), para probar si
+     el horneado era lo que rompia la compra. Quedan 19
+     (Melissa borro VUHL_05 y Mastretta_MXT, los grandotes).
+     MonteCarlo SS MX, Golf GTI 24, Jesko Attack, Jesko
+     Absolut, CCGT, One-1, Golf GTI Mk1, Vuhl 05 RR,
+     MXT Carbon, Huayra Ford, Huayra Ford A, Huayra Spyder,
+     Huayra Spyder A, GT 1966, GTE 1600s, GTB S2, GT Red,
+     GT Cabrio, Regera.
+   - Precios en cero arreglados 9 dic: Huayra Spyder y
+     Huayra Spyder A a 60,000; GTB S2 y GT Cabrio a 24,000.
+   - Las imagenes de los creados van en
+     /sdcard/addcars/assets/ (el concesionario solo las carga
+     de ahi, no de la carpeta general).
+   - OJO: los 5 creados anteriores (Viper SRT10 ACR, Supra
+     V12 Smokey Nagata, Jetta VR6 Mk4, Golf GTI Clubsport S,
+     Tushek Renovatio T500) YA NO ESTAN en el telefono: el
+     9 dic no habia cars_extra.bin antes del push. Si se
+     quieren de vuelta, hay que recrearlos (sus lineas de
+     dealer_gears.txt y sus specs estan en el historial del
+     proyecto).
+   - PENDIENTE: verificar en juego que los 4 de precio
+     arreglado muestran precio y nivel, y hacer la prueba de
+     compra (un Puma barato) del experimento.
+
+LO QUE YA TRAIA LA BETA 9.0 FIX (7 dic 10:19, detalle en
+respaldo/beta-9.0-fix/cambios.txt):
+   - Arreglo del tuner: leer marchas del registro
+     (tuner_leer_registro).
+   - Jetta VR6 Mk4 creado y marchas arregladas.
+   - Fix del recorrido de la lista de marcas (calcScroll,
+     +2 en vez de +1; EDITAR AUTO ya no queda fuera de la
+     vista).
+   - Sub-logos por auto (17 autos, 14 imagenes), renombre
+     de los 110 originales, sub-logo en el generador, bajar
+     PNG 5px al crear, sonido One-77 y Tuatara, GarageSeed
+     LIMPIO (110 originales en el garage), editor Fases 1-6
+     + GUARDAR fix1/fix2, APK LIMPIO con 110 originales.
+
+PENDIENTES (no en este commit):
+   - Parche del CarBuilder (ver punto 4): conservar el
+     denominador (marchas - 1) y solo proteger el caso cero.
+   - Verificar en juego los 4 precios arreglados y hacer la
+     prueba de compra del experimento (ver punto 5).
+   - Rescate de los Solana y el Lotus Formula Junior (no
+     estan en ningun respaldo escaneado; buscar_solana_apk.txt
+     entregado, sin correr).
+   - Decisiones pendientes de Melissa: Melkus RS2000 (entra?
+     base 270 o GT/GTS?), Proton Putra (WRC 300 hp AWD o show
+     car 140 hp FWD?), par Bizzarrini (Strada + P538 sin
+     confirmar), Edonis (pasar el mod de Assetto Corsa).
+   - Verificar en juego la nitidez del fix3 al cambiar
+     tamano (ver punto 1).
+   - Parche CarBuilder al crear para que el registro use
+     frontWheelY (hoy los creados salen con Y1=Y2).
+   - Horneados editables, curva auto-seleccionada por el
+     lienzo, sub-logos en RaceLobbyView y CarListPanel, boton
+     SUB-LOGO en el editor.
+   - Verificar en juego el sonido del One-77 y el Tuatara
+     en carrera.
+   - Colgado de la carga de carrera con creados
+     (diagnostico sin correr).
+   - Verificaciones del editor: segundo GUARDAR "Sin
+     cambios", RUEDA F y RUEDAS tras el fix3.
+   - Probar el limite de autos comprados para una coleccion
+     futura mayor que 110.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 9.1 LISTO en $RESPALDO"
+ls -la "$RESPALDO"

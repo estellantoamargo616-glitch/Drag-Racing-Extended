@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+HORNEAR 05 SILVER RACE CON LA CURVA DEL LANCER EVO X (5 dic).
+El 05 Silver Race (creado) pasa a base (129 -> 130) pero con la curva
+de potencia del Lancer_Evo_X (idx 35), escalada a sus hp, para que no
+quede flojo abajo como con la del MC12 Corsa.
+SOLO CAMBIA LA CURVA: la imagen, los valores de ruedas (fO) y todo lo
+demas del registro quedan byte a byte iguales. El tamano NO se toca.
+Copia las 4 imagenes del Silver Race a dec_totalfix/assets/graphics/cars/.
+Saca al Silver Race de cars_extra.bin (quedan 3 creados) y borra sus
+imagenes del telefono. dealer_gears.txt SE CONSERVA.
+ANTES DE CORRER: en el juego selecciona un auto ORIGINAL (idx 0-111)
+y cierra el juego, para no dejar la seleccion apuntando a un creado
+que cambia de indice.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/hornear_silverrace_evox.txt
+Luego: copiar el DealerGears.java actualizado (BASE_COUNT 130,
+"05_Silver_Race" en BAKED_GENERATED) a trabajo/ y correr
+  python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import struct, subprocess, os, shutil, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+IMGDIR = os.path.join(PROYECTO, "dec_totalfix/assets/graphics/cars")
+RESPALDO = os.path.join(PROYECTO, "trabajo/respaldo_horneado_silverrace")
+EXTRA_TMP = "/tmp/cars_extra_hornear_silverrace.bin"
+
+NUEVO = "05_Silver_Race"
+CURVA_DE = "Lancer_Evo_X"
+IMGS_NUEVO = [f"{NUEVO}.png", f"{NUEVO}_Detail.png", f"{NUEVO}_Disk.png", f"{NUEVO}_Disk_b.png"]
+
+def adb(*args):
+    return subprocess.run(["adb"] + list(args), capture_output=True, text=True)
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    nm = struct.unpack_from('<i', d, o)[0]; o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+def parse_records(d, count_off, start):
+    n = struct.unpack_from('<i', d, count_off)[0]
+    regs = []
+    o = start
+    for i in range(n):
+        inicio = o
+        name, _ = utf(d, o)
+        fin = rec_end(d, o)
+        regs.append((name, inicio, fin))
+        o = fin
+    if o != len(d):
+        print(f"ERROR: el parseo termino en {o} pero el archivo mide {len(d)}"); sys.exit(1)
+    return n, regs
+
+def curve_of(d, rec):
+    """Devuelve (mO, m, [(x, y)], fO) de un registro (inicio, fin)."""
+    _, inicio, fin = rec
+    o = inicio
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from('<i', d, o)[0]; o += 4 + 4 * ng
+    mO = o
+    m = struct.unpack_from('<i', d, o)[0]
+    cO = mO + 4
+    pts = []
+    for i in range(m):
+        x = struct.unpack_from('<i', d, cO + 8 * i)[0]
+        y = struct.unpack_from('<i', d, cO + 8 * i + 4)[0]
+        pts.append((x, y))
+    fO = cO + 8 * m
+    return mO, m, pts, fO
+
+print("== Hornear 05 Silver Race con curva de Lancer Evo X ==")
+bak = CARSBIN + ".antes_hornear_silverrace"
+if not os.path.exists(bak):
+    shutil.copy2(CARSBIN, bak)
+    print("Respaldo cars.bin:", bak)
+else:
+    print("Respaldo cars.bin ya existe:", bak)
+os.makedirs(RESPALDO, exist_ok=True)
+
+r = adb("pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP)
+if r.returncode != 0 or not os.path.exists(EXTRA_TMP):
+    print("ERROR: no se pudo bajar cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+d_extra = open(EXTRA_TMP, "rb").read()
+n_extra, regs_extra = parse_records(d_extra, 0, 4)
+print(f"cars_extra.bin: {len(d_extra)} B, {n_extra} creados:", [x[0] for x in regs_extra])
+reg_nuevo = next((x for x in regs_extra if x[0] == NUEVO), None)
+if reg_nuevo is None:
+    print(f"ERROR: {NUEVO} no esta en cars_extra.bin"); sys.exit(1)
+shutil.copy2(EXTRA_TMP, os.path.join(RESPALDO, "cars_extra.bin"))
+
+d_base = open(CARSBIN, "rb").read()
+count_base, regs_base = parse_records(d_base, 8, 12)
+print(f"cars.bin base: {len(d_base)} B, {count_base} autos")
+if count_base != 129:
+    print(f"ERROR: se esperaban 129 autos en base, hay {count_base}"); sys.exit(1)
+reg_evo = next((x for x in regs_base if x[0] == CURVA_DE), None)
+if reg_evo is None:
+    print(f"ERROR: {CURVA_DE} no esta en cars.bin"); sys.exit(1)
+
+# Curva del Silver Race (sus hp = maxY de su curva actual) y del Evo X.
+mO_s, m_s, pts_s, fO_s = curve_of(d_extra, reg_nuevo)
+hp_silver = max((y for _, y in pts_s), default=1)
+mO_e, m_e, pts_e, fO_e = curve_of(d_base, reg_evo)
+maxY_evo = max((y for _, y in pts_e), default=1)
+k = hp_silver / maxY_evo
+print(f"Silver Race: {m_s} puntos, hp (maxY) = {hp_silver}")
+print(f"Lancer Evo X: {m_e} puntos, maxY = {maxY_evo}, factor k = {k:.4f}")
+print(f"La curva nueva tendra {m_e} puntos (la del Evo X, escalada a {hp_silver} hp)")
+
+# Reconstruir el registro: cabecera hasta mO + curva nueva + resto desde fO.
+# El resto (fO en adelante: ruedas, logo, nitro, sonido...) queda intacto.
+rec_silver = d_extra[reg_nuevo[1]:reg_nuevo[2]]
+off_mO = mO_s - reg_nuevo[1]
+off_fO = fO_s - reg_nuevo[1]
+nueva_curva = struct.pack('<i', m_e)
+for (x, y) in pts_e:
+    nueva_curva += struct.pack('<i', x) + struct.pack('<i', int(round(y * k)))
+rec_nuevo = rec_silver[:off_mO] + nueva_curva + rec_silver[off_fO:]
+print(f"Registro Silver Race: {len(rec_silver)} B -> {len(rec_nuevo)} B (solo cambio la curva)")
+
+for img in IMGS_NUEVO:
+    src = f"/sdcard/addcars/assets/{img}"
+    tmp = os.path.join("/tmp", img)
+    r = adb("pull", src, tmp)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        print("ERROR: no se pudo bajar", src); print(r.stdout, r.stderr); sys.exit(1)
+    shutil.copy2(tmp, os.path.join(RESPALDO, img))
+    shutil.copy2(tmp, os.path.join(IMGDIR, img))
+    print(f"  OK imagen {img} ({os.path.getsize(tmp)} B)")
+
+nuevo = d_base + rec_nuevo
+nuevo = nuevo[:8] + struct.pack('<i', count_base + 1) + nuevo[12:]
+open(CARSBIN, "wb").write(nuevo)
+print(f"HORNEADO: cars.bin ahora tiene {count_base + 1} autos ({len(nuevo)} B); indice {count_base} = {NUEVO} (curva Evo X)")
+
+restantes = [x for x in regs_extra if x[0] != NUEVO]
+nuevo_extra = struct.pack('<i', len(restantes)) + b"".join(d_extra[x[1]:x[2]] for x in restantes)
+open("/tmp/cars_extra_sin_silverrace.bin", "wb").write(nuevo_extra)
+r = adb("push", "/tmp/cars_extra_sin_silverrace.bin", "/sdcard/addcars/cars_extra.bin")
+if r.returncode != 0:
+    print("ERROR: no se pudo subir cars_extra.bin"); print(r.stdout, r.stderr); sys.exit(1)
+for img in IMGS_NUEVO:
+    adb("shell", "rm", f"/sdcard/addcars/assets/{img}")
+print(f"Telefono: cars_extra.bin ahora tiene {len(restantes)} creados ({[x[0] for x in restantes]}) y las 4 imagenes del Silver Race borradas de /sdcard/addcars/assets/")
+print("dealer_gears.txt SE CONSERVA (marchas + mejoras por nombre).")
+print("HORNEADO LISTO.")
+print("Ahora: copia el DealerGears.java actualizado (BASE_COUNT 130, 05_Silver_Race en BAKED_GENERATED),")
+print("corre python3 trabajo/instalar_dealergears.txt, luego bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

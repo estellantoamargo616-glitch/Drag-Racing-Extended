@@ -1,0 +1,439 @@
+# DISENO: SUB-LOGO EN EL GENERADOR (7 dic 2026)
+# Idea de Melissa (7 dic 07:36): poder anadirle un sub-logo a un auto
+# al CREARLO, y que los sub-logos que ya tenemos aparezcan como
+# opciones, como ya lo hace la lista de logos principal.
+# ESTADO: diseno + SubLogo.java actualizado + SubLogoPicker.java nuevo
+# + instalador instalar_sublogo_generador.txt. VERIFICADO con el
+# toolchain real (javac + d8 + baksmali) y con simulacion de los dos
+# parches sobre smali sintetico con las anclas reales. NO probado en
+# el telefono ni sobre el dec_totalfix vivo (no esta en la VM).
+# PROCESADO (7 dic, confirmación de Melissa): el picker ahora procesa
+# el sub-logo externo al elegirlo con CarForm.processLogo (removeBg
+# tol 30 + 140x100, sin ampliar), con respaldo del original y
+# verificación de blanco; los horneados no se procesan. Ver §7.
+# NO tocar compra/desbloqueo ni GarageSeed. El renombre de los 110
+# ya esta instalado y verificado; no se toca.
+
+================================================================
+1. QUE SE INVESTIGO (referencias de la VM, 2 dic 2026)
+================================================================
+
+1.1. El picker de logos actual (CarForm$2) NO sirve para sub-logos.
+- CarForm.show() (v11/CarForm.java:130-168; CarForm.smali ~1632-1671):
+  la fila "Logo:" vive DENTRO de newBrandBox (un LinearLayout con
+  Visibility GONE, solo visible si la marca es "Nueva marca..."):
+  label "Nombre de la marca nueva" + EditText (prefill "Mastretta")
+  + Button "Elegir logo...". Al boton se le cuelga un
+  CarForm$2 (Activity, String[1] logoPath, Button).
+- CarForm$2 (el listener anonimo del boton, v11/CarForm.java:155-168)
+  SOLO lista archivos de /sdcard/addlogo/ (*.png/.jpg/.jpeg,
+  ordenados) en un AlertDialog "Elige el logo". Al elegir, pone
+  logoPath[0] = ruta absoluta del archivo y el boton pasa a decir
+  "Logo: <archivo>". NUNCA mira cars.bin ni los assets.
+- CONSECUENCIA: los 14 sub-logos horneados viven en el APK
+  (assets/graphics/logos/), NO en /sdcard/addlogo/. Con ese picker
+  no aparecerian como opciones. Por eso el sub-logo necesita una
+  clase nueva (SubLogoPicker) y NO se reusa CarForm$2. El picker de
+  logos principal NO se toca.
+
+1.2. El flujo de creacion (CarForm$5.onClick, ref. 2 dic).
+- v6 = nombre visible (descEdit); v1 = nombre INTERNO (nameEdit, o
+  toInternalName(desc) si esta vacio; debe casar [A-Za-z0-9_]{3,40}).
+- Marca: brandSpinner, o newBrandEdit si es "Nueva marca..." (en
+  ese caso exige logoPath[0] != null y llama a
+  processLogo(logoPath[0], marca) -> /sdcard/addlogo/<marca>.png).
+- Plantilla (pickTemplate/pickCamionTemplate) y validaciones.
+- CarCreator.create(base, "/sdcard/addcars/", photo, nombre=v1,
+  desc=v6, marca=v7, precio, peso, hp, marchas, adherencia, sonido,
+  ...) -> null si va bien, o un String de error. EL NOMBRE INTERNO
+  YA SE CONOCE ANTES DE CREAR (v1). Si va bien: CarModelData.reload()
+  y dialogo "Auto creado".
+- CarForm$5 tiene un constructor de 29 parametros capturados; NO se
+  toca (anadirle un campo implicaria cambiar el constructor Y el
+  call-site en show()). La seleccion del sub-logo viaja por un
+  ESTATICO (SubLogoPicker.selected), que CarForm$5 no necesita
+  conocer: lo lee CarCreator.create.
+
+1.3. CarCreator.create (ref. 2 dic, CarCreator.smali).
+- 7 overloads de create; el terminal (linea 265, 22 params, 4 double)
+  es el que llama a CarBuilder.build y escribe cars_extra.bin.
+  Los demas delegan en el. Parchear el terminal cubre a todos.
+- Parametros del terminal: p0=base, p1=dir, p2=photo, p3=NOMBRE
+  INTERNO, p4=desc, p5=marca, p6=precio, p7=peso, p8=hp, p9=marchas,
+  p10=adherencia, p11=sonido, p12=?, p13-14=rear, p15-16=front,
+  p17-18=wheelY, p19-20=rimR, p21-23=Z, p24-25=I.
+  p3 se valida al inicio con [A-Za-z0-9_]{3,40} (v15=p3, matches).
+- Return de exito UNICO: :cond_15 return-object v18, donde v18 se
+  pone a null UNA sola vez (const/16 v18, 0x0, linea 419) y no se
+  reasigna. Todos los demas returns son Strings de error. El
+  .locals del metodo es 23 (referencia).
+- El hook va ahi: antes del return de exito, si hay sub-logo
+  seleccionado, writeMap(p3, selected) y resetea selected a null.
+  La escritura va TRAS crear, no antes: el nombre solo es
+  definitivo cuando el auto existe.
+
+1.4. SubLogo.imageFor y el problema del creado con sub-logo horneado.
+- Hoy: una entrada EXTERNA (/sdcard/addcars/sublogos.txt) solo vale
+  si la imagen existe en /sdcard/addlogo/ (o en el dir de la app).
+  Un creado con sub-logo "RAM" fallaria: RAM.png solo esta en el
+  APK (assets/graphics/logos/RAM.png), no en /sdcard/addlogo/, asi
+  que imageFor caeria al logo de marca.
+- Solucion (preferida, implementada): para entradas externas,
+  imageFor comprueba ADEMAS la imagen horneada en el APK
+  (AssetManager.list("graphics/logos"), cacheado). Orden: (1)
+  /sdcard/addlogo/, (2) dir de la app, (3) assets del APK. Si hay
+  un PNG externo con el mismo nombre, ese manda. Si no existe en
+  ningun sitio, se cae a la horneada o al logo de marca, como antes.
+- Alternativa descartada (documentada): copiar la imagen horneada
+  a /sdcard/addlogo/ al elegirla. Riesgos: duplica lo critico fuera
+  del APK (viola la regla de Melissa: si se borran las carpetas,
+  el creado pierde el sub-logo aunque el APK lo tenga), y dos
+  fuentes con el mismo nombre se pueden desincronizar. La opcion
+  elegida no copia nada: la imagen horneada se queda en el APK.
+
+================================================================
+2. DISENO (lo que se construyo)
+================================================================
+
+2.1. SubLogo.java (ACTUALIZADO 7 dic, ~/workspace/SubLogo.java).
+- Nuevo: bakedLogoNames() (lista graphics/logos una vez, via
+  reflexion como el mapa horneado, cacheado en `bakedLogos`) y
+  bakedLogoExists(sub) (¿esta "<sub>.png" en ese conjunto?).
+- Nuevo: imageExists(sub) = extImageExists(sub) || bakedLogoExists(sub).
+- lookup() usa imageExists(sub) para las entradas externas (antes
+  solo extImageExists). La entrada horneada sigue siendo de
+  confianza (no se comprueba en ejecucion).
+- imageFor(Object, String) NO cambia de firma ni de comportamiento
+  en lo demas: nunca lanza, nunca devuelve null/vacio.
+- Compila con javac --release 8 SIN android.jar (sin imports
+  android), como antes. Verificado: 0 referencias Landroid/ en el
+  smali, imageFor presente, 6 refs a bakedLogoExists/imageExists/
+  bakedLogoNames, llamada a list("graphics/logos").
+- OJO: instalar_sublogo.txt incrustaba el SubLogo VIEJO. Se
+  sincronizo su SUBLOGO_JAVA con esta version (verificado:
+  incrustado == SubLogo.java, sintaxis OK). Si se corre el viejo
+  instalador despues de este, ya no degrada SubLogo.
+
+2.2. SubLogoPicker.java (NUEVO, ~/workspace/SubLogoPicker.java).
+- implements View.OnClickListener (el boton) y
+  DialogInterface.OnClickListener (los items del dialogo). SIN
+  clases internas anonimas: javac produce UNA sola clase
+  (SubLogoPicker.class, sin $1/$2).
+- public static String selected (null = ninguno). Lo pone el picker,
+  lo resetea addRow al abrir el formulario, lo lee CarCreator.create
+  tras crear el auto (y lo resetea tras escribir el mapa).
+- public static void addRow(Activity act, LinearLayout root):
+  resetea selected a null; construye un LinearLayout vertical con
+  CarForm.label(act, "Sub-logo:") + Button "Elegir sub-logo...";
+  lo cuelga en root; el boton lleva un SubLogoPicker(act, boton).
+  Nunca lanza (try/catch: si la fila no se puede construir, el
+  formulario sigue sin sub-logo).
+- public static List<String> listOptions(Activity act):
+  "Ninguno" primero; luego los VALORES del mapa horneado
+  assets/sublogos.txt (los 14: RAM, Corvette, Mustang, Shelby, SVT,
+  Viper, SRT, Nismo, AMG, Bowler, Brabus, Hamann, NovitecRosso,
+  9FF), leidos del AssetManager en tiempo de ejecucion (asi la
+  lista siempre esta en sync con el mapa, sin lista fija que se
+  desfase); luego los basenames (sin extension) de PNG/JPG en
+  /sdcard/addlogo/ y en el dir de la app que no esten ya
+  (p. ej. "Top Secret Logo" de "Top Secret Logo.png", el Top
+  Secret reservado). Ordenados (TreeSet), sin duplicados.
+- public static void writeMap(String carName, String sub):
+  escribe/actualiza <carName>=<sub> en /sdcard/addcars/sublogos.txt
+  (lo crea con cabecera si no existe; si la linea ya existe para
+  ese auto, la reemplaza; si sub es vacio, la BORRA). Nunca lanza.
+- onClick(View): muestra el AlertDialog "Elige el sub-logo" con
+  listOptions. onClick(DialogInterface, int): guarda la eleccion
+  en selected y pone el boton en "Sub-logo: <nombre>" ("Ninguno"
+  limpia selected y deja "Elegir sub-logo...").
+- Compila con android.jar (patron TractionPicker/CurvePicker) +
+  un stub de CarForm (label + toast, solo para compilar, NO se
+  instala). Verificado en la VM contra stubs de android (no hay
+  android.jar real en la VM): javac OK, 1 clase, d8 + baksmali OK,
+  addRow/writeMap/listOptions/selected presentes, CarForm.label y
+  CarForm.toast referenciados, dialogo "Elige el sub-logo".
+
+2.3. Parche 1: CarForm.show() (UNA linea).
+- Ancla (pre-vuelo estricto): new-instance CarForm$2 + su <init>
+  (Activity, String[1], Button) + setOnClickListener del boton de
+  logo. De ahi se derivan act (2o registro del <init>) y root (el
+  addView 2-args anterior, el de newBrandBox; se confirma con el
+  addView 1-arg siguiente, el del label "Tipo de vehiculo").
+  Se verifica que ni act ni root se reasignan entre el ancla y la
+  insercion (escaneo de destinos). Si algo no cuadra, aborta limpio.
+- Insercion (tras el setOnClickListener):
+    invoke-static {act, root},
+      Lcom/mod/SubLogoPicker;->addRow(Landroid/app/Activity;
+      Landroid/widget/LinearLayout;)V
+  No se sube .locals (se reusan act y root, verificados vivos).
+  No se toca CarForm$5 ni su constructor.
+- La fila queda en el ROOT del formulario (visible siempre), NO
+  dentro de newBrandBox (que solo se ve para marca nueva): el
+  sub-logo aplica a cualquier creado, no solo a marcas nuevas.
+  Queda tras la fila de Logo, antes de "Tipo de vehiculo".
+
+2.4. Parche 2: CarCreator.create (hook de escritura del mapa).
+- Ancla: el overload terminal (el unico create que llama a
+  CarBuilder.build). p3 = nombre interno (se verifica que es el
+  que se valida con [A-Za-z0-9_]{3,40}). Return de exito: el unico
+  return-object de un registro que solo se asigna a null en todo
+  el metodo. .locals se sube en 1 (con escaneo del area de
+  parametros: si alguna linea referencia vN con N >= .locals,
+  aborta, porque subirlo no seria seguro).
+- Insercion (antes del return de exito):
+    sget-object vN, SubLogoPicker;->selected
+    if-eqz vN, :sublogo_skip_gen
+    invoke-static {p3, vN}, SubLogoPicker;->writeMap(String, String)
+    const/4 vN, 0x0
+    sput-object vN, SubLogoPicker;->selected
+    :sublogo_skip_gen
+  (vN = .locals viejo; la etiqueta se genera unica si ya existe.)
+- Si no se eligio sub-logo (selected null), no se escribe nada.
+  writeMap nunca lanza: si falla, el auto ya esta creado.
+
+2.5. Instalador (~/workspace/instalar_sublogo_generador.txt).
+- Lee trabajo/SubLogo.java y trabajo/SubLogoPicker.java (NO los
+  incrusta: hay que descargarlos a trabajo/). Pre-vuelo general:
+  android.jar, marcadores de los Java (el SubLogo VIEJO aborta
+  con mensaje claro), mapa horneado con los 14 valores + 14 PNG
+  (si falta la base, pide correr instalar_sublogo.txt).
+- Pre-vuelo CarForm.show() y CarCreator.create (ver 2.3/2.4).
+  Respaldos .antes_sublogo_gen. Idempotente (segunda corrida no
+  hace nada). Aborta limpio si las anclas no cuadran.
+- Compila: SubLogo.java con javac solo; SubLogoPicker.java con
+  javac -cp android.jar + stub CarForm; d8 + baksmali; instala
+  TODAS las SubLogo*.smali y SubLogoPicker*.smali resultantes
+  (el stub CarForm NO se instala). Verifica el smali instalado.
+- Orden: pre-vuelo -> compilar/instalar clases -> parche CarForm
+  -> parche CarCreator -> verificacion final -> LISTO (marca
+  sublogo_gen).
+
+================================================================
+3. VERIFICACION HECHA (VM, toolchain real)
+================================================================
+- SubLogo.java: javac --release 8 OK (sin android.jar); d8 +
+  baksmali OK; 0 refs Landroid/; imageFor(Object,String) presente;
+  bakedLogoExists/imageExists/bakedLogoNames presentes;
+  list("graphics/logos") presente.
+- SubLogoPicker.java: javac OK contra stubs de android (13 clases
+  stub con las firmas reales); 1 sola clase producida (sin inner);
+  d8 + baksmali OK; addRow/writeMap/listOptions/selected presentes;
+  CarForm.label y CarForm.toast referenciados; dialogo "Elige el
+  sub-logo" presente.
+- Instalador: sintaxis Python OK. Simulacion completa sobre smali
+  sintetico con las anclas reales (CarForm.show 1301-1750 y
+  CarCreator.create terminal 265-1077): pre-vuelo OK (act=v15,
+  root=v10; return v18, p3, .locals 23->24); addRow insertado 1
+  vez; writeMap insertado 1 vez; .locals 23->24; respaldos
+  creados; segunda corrida idempotente (no hace nada); abortos
+  verificados (sin CarForm$2, sin setOnClickListener, sin return
+  de exito, con SubLogo.java viejo -> todos SystemExit limpio).
+- instalar_clases() end-to-end (con android.jar de stubs + d8 y
+  baksmali reales): 2 clases, 2 smali instalados, el stub CarForm
+  NO se instalo, estado() = (True, True, True, True).
+- main() fresco end-to-end (proyecto sintetico sin parchear):
+  pre-vuelo -> compilar -> 2 parches -> LISTO, RC 0.
+- instalar_sublogo.txt: su SUBLOGO_JAVA incrustado se sincronizo
+  con el nuevo SubLogo.java (incrustado == archivo, sintaxis OK,
+  los 8 marcadores de su pre-vuelo siguen presentes).
+
+================================================================
+4. SIN VERIFICAR (no hay dec_totalfix vivo ni telefono en la VM)
+================================================================
+- Que el show() VIVO (con simplificacion, traccion, curva, tamano)
+  siga teniendo el ancla CarForm$2 + el addView de newBrandBox con
+  la misma forma (el instalador lo verifica en la PC y aborta si
+  no cuadra; NO inventa anclas).
+- Que el create terminal VIVO siga siendo el de la referencia
+  (mismo .locals, mismo return v18, mismo p3). Idem: pre-vuelo.
+- Que el dialogo liste los 14 + Top Secret en el juego, que el
+  sub-logo se escriba en /sdcard/addcars/sublogos.txt al crear,
+  que el creado muestre su sub-logo en concesionario/garage/
+  ofertas, que "Ninguno" no escriba linea, y que un segundo auto
+  no herede el sub-logo del anterior.
+- Que AssetManager.list("graphics/logos") devuelva los 14 PNG en
+  el telefono (es API estandar; el riesgo es bajo).
+- Que el Top Secret (solo en /sdcard/addlogo/, 235,675 B,
+  "Top Secret Logo.png") se vea bien como sub-logo de un creado
+  (su imagen NO se proceso con la formula 140x100; si se ve
+  desbordado, hay que procesarlo con fijar_sublogo o processLogo
+  antes de usarlo en un creado; el picker lo lista tal cual esta).
+
+================================================================
+5. RIESGOS
+================================================================
+- R1. El show() vivo cambio desde el 2 dic (simplificacion,
+  traccion, curva, tamano). El pre-vuelo aborta si el ancla no
+  cuadra; no se parchea a ciegas. Si aborta, hay que dumpear el
+  show() vivo y ajustar el ancla.
+- R2. `selected` es un estatico: si el usuario abre el formulario,
+  elige sub-logo y CIERRA sin crear, la seleccion se pierde al
+  reabrir (addRow la resetea). Eso es lo deseado (no heredar).
+- R3. Si CarCreator.create se llamara desde otro sitio que no sea
+  el generador (hoy solo CarForm$5 lo llama), ese sitio tambien
+  escribiria el mapa si selected no es null. Hoy no hay otro
+  llamador; si aparece, habria que revisar.
+- R4. El mapa externo se borra si se borran las carpetas (prueba
+  de fuego): los creados vuelven al logo de marca (fallback), sin
+  romperse nada. Los horneados no dependen de el.
+- R5. Top Secret sin procesar (ver §4): su PNG es el original de
+  /sdcard/addlogo/ (sin quitar fondo ni encajar en 140x100). Si
+  se ve mal, procesarlo antes de usarlo.
+- R6. Si se corre el viejo instalar_sublogo.txt, ya NO degrada
+  SubLogo (se sincronizo su copia incrustada). Pero si alguien
+  tiene una copia vieja del instalador en trabajo/, esa SI
+  degradaria SubLogo; el pre-vuelo de este instalador lo
+  detectaria (falta bakedLogoExists) y habria que re-correr este.
+
+================================================================
+7. PROCESADO (7 dic 2026, confirmación de Melissa)
+================================================================
+
+7.1. Lo que confirmó Melissa: los sub-logos deben ajustarse COMO
+LOS PRINCIPALES, con la fórmula del generador (quitar fondo +
+encajar en 140x100, sin ampliar). El SubLogoPicker que se
+construyó listaba y seleccionaba, pero NO procesaba la imagen
+elegida. Los 14 horneados YA están procesados (los horneó
+fijar_sublogo.txt), así que no necesitan re-proceso. El problema
+es un sub-logo NUEVO de /sdcard/addlogo/ (el Top Secret, sin
+procesar): si se usa tal cual, se puede desbordar del hueco.
+
+7.2. Cómo procesa el logo principal (CarForm.processLogo, ref.
+2 dic, CarForm.smali:879, VERIFICADO en el smali).
+- Firma: static String processLogo(String p0, String p1).
+  p0 = ruta del archivo origen; p1 = nombre de marca (sin
+  extensión). Devuelve null si va bien, o un String de error
+  ("No se encontro el logo", "No se pudo leer el logo",
+  "No se pudo escalar el logo", "No se pudo crear la carpeta
+  /sdcard/addlogo/"). Es estático y package-private (sin flag
+  public/private, igual que label y toast); SubLogoPicker está
+  en el mismo paquete com.mod, así que puede llamarlo directo
+  (el mismo patrón que label/toast, que ya se llaman desde el
+  picker). Para compilar, el stub de CarForm del instalador lo
+  declara con la misma firma (NO se instala el stub).
+- Pasos: BitmapFactory.decodeFile(p0); getPixels; recycle;
+  ImageProc.removeBg(px, w, h, 30) (flood-fill desde las 4
+  esquinas, tol 30, alfa >= 200); s = min(140.0/w, 100.0/h),
+  si s > 1.0 entonces s = 1.0 (NUNCA ampliar); newW =
+  max(1, round(w*s)), newH = max(1, round(h*s));
+  ImageProc.scale(px, w, h, newW, newH) (area-averaging);
+  crea /sdcard/addlogo/ si hace falta; destino
+  /sdcard/addlogo/<p1>.png; Bitmap.createBitmap + compress PNG.
+- El llamador es CarForm$5 (línea 735): processLogo(logoPath[0],
+  marca); si devuelve error, toast con el error y ABORTA la
+  creación (return-void). El logo principal NO tiene respaldo.
+- OJO (verificado en el smali): processLogo NO recorta al bbox
+  del contenido. Escala la IMAGEN ENTERA (tras removeBg) a que
+  quepa en 140x100. El recorte al bbox es SOLO del
+  fijar_sublogo.txt de la PC (que recorta y luego escala, dejando
+  el logo lo más grande posible). Consecuencia: un sub-logo con
+  mucho espacio vacío alrededor del contenido quedará MÁS CHICO
+  con processLogo que con el fijar de la PC (p. ej. un logo
+  400x200 con contenido 100x50 centrado: processLogo lo deja en
+  140x70 con el contenido en ~35x18; el fijar lo deja en 100x50).
+  Pero cabe sin desbordarse en ambos casos. Usar processLogo es
+  "como los principales" (la misma fórmula exacta); si Melissa
+  quiere un sub-logo concreto lo más grande posible, se procesa
+  con fijar_sublogo.txt en la PC ANTES de usarlo (ese ya recorta).
+  Verificado con simulación (removeBg + escala en Python):
+  logo con espacio 400x200 -> processLogo 140x70, fijar 100x50;
+  logo chico 60x30 -> no se amplía (queda 60x30); todo blanco
+  -> en blanco (lo detecta isBlankPng).
+
+7.3. Diseño del procesado en SubLogoPicker (implementado).
+- Al elegir un sub-logo EXTERNO (hay archivo en /sdcard/addlogo/
+  o en el dir de la app), se procesa ANTES de guardar la
+  selección. Los HORNEADOS no se procesan (ya están en 140x100).
+  Cómo se distingue: listOptions() llena el mapa estático
+  externalSrc (basename -> ruta absoluta) al escanear los dirs
+  externos; un nombre que NO está en el mapa es solo horneado.
+  Si un basename existe como .png y como .jpg, el .png manda
+  (es el que carga SubLogo.imageFor). /sdcard/addlogo/ se
+  escanea antes que el dir de la app, así que manda.
+- processExternal(nombre, rutaOrigen) -> null si OK, o el mensaje
+  de error para el toast:
+  (1) destino = /sdcard/addlogo/<nombre>.png; si ya existe y no
+      hay respaldo, copiarlo a <nombre>.png.antes_sublogo
+      (respaldo del original la primera vez; el principal no
+      respalda, pero la regla de Melissa sí lo pide aquí).
+  (2) err = CarForm.processLogo(rutaOrigen, nombre). Si err no
+      es null, devolver "Sub-logo: " + err (no se guarda la
+      selección; el destino, si se tocó, queda como estaba o no
+      se escribió).
+  (3) Verificar que el resultado no quedó en blanco (isBlankPng:
+      decodifica el PNG destino y busca un pixel con alfa > 0).
+      processLogo NO detecta el blanco. Si quedó en blanco:
+      restaurar el respaldo si existe (copiarlo de vuelta al
+      destino); si no había destino previo, borrar el blanco;
+      devolver "El sub-logo quedó en blanco tras quitar el fondo".
+  (4) Si todo bien, devolver null (se guarda la selección).
+  Nunca lanza (todo con try/catch).
+- onClick(DialogInterface, int): si el elegido es externo, llama
+  a processExternal ANTES de poner `selected`; si devuelve error,
+  toast con el error y return SIN guardar la selección (el botón
+  queda como estaba y la selección anterior, si la había, se
+  conserva). Si no es externo o el procesado va bien, se guarda
+  la selección y el botón pasa a "Sub-logo: <nombre>".
+- isBlankPng(path): BitmapFactory.decodeFile + getPixels, busca
+  alfa > 0; true si en blanco o no se puede leer (se trata como
+  fallo). copyFile(src, dst): copia best effort (8192 B buffer).
+- Compila con android.jar (Bitmap/BitmapFactory son android.*);
+  el stub de CarForm del instalador ahora declara processLogo.
+  El instalador verifica que el CarForm VIVO tenga processLogo
+  (pre_vuelo_processlogo) y que el picker instalado traiga el
+  procesado (estado() exige isBlankPng en el smali: si se instaló
+  el picker VIEJO, re-correr el instalador lo actualiza).
+
+7.4. Verificación hecha (VM, toolchain real).
+- SubLogoPicker.java: javac --release 8 OK contra stubs android
+  (13 clases stub con las firmas reales, + Bitmap/BitmapFactory);
+  1 sola clase (sin inner); d8 real (d8.jar, main
+  com.android.tools.r8.D8) OK; baksmali OK; addRow/writeMap/
+  listOptions/selected/processExternal/isBlankPng/processLogo/
+  antes_sublogo/BitmapFactory.decodeFile/CarForm.processLogo
+  presentes en el smali; la llamada es processLogo(src, nombre)
+  en el orden correcto; 0 clases internas.
+- SubLogo.java: sin cambios (no hizo falta tocarlo); javac OK,
+  0 refs Landroid/ en el smali.
+- Instalador: sintaxis OK. Simulación enfocada sobre proyecto
+  sintético: pre_vuelo_general PASS (Java nuevos + mapa + 14 PNG);
+  pre_vuelo_processlogo PASS con processLogo y aborto limpio sin
+  él; estado() (True, True, False, False) con picker nuevo y
+  (True, False, False, False) con picker viejo (lo detecta y lo
+  reinstala); pre_vuelo_general aborta limpio con picker Java
+  viejo (falta processExternal). Los parches smali (addRow /
+  writeMap) NO cambiaron: su simulación ya estaba verificada.
+- Simulación de la fórmula (Python, removeBg exacto + escala):
+  processLogo (sin crop) vs fijar (con crop) y detección de
+  blanco (ver 7.2).
+
+7.5. Sin verificar (no hay dec_totalfix vivo ni teléfono en la VM).
+- Que el CarForm VIVO siga teniendo processLogo con esa firma
+  (el instalador lo verifica en la PC y aborta si no cuadra).
+- Que el Top Secret se procese bien en el teléfono al elegirlo
+  (removeBg + 140x100) y se vea bien en el juego; si se ve muy
+  chico (por el espacio vacío, ver 7.2), procesarlo con
+  fijar_sublogo.txt en la PC antes de usarlo.
+- Que un procesado fallido (blanco o error) avise con toast y no
+  guarde la selección, y que el respaldo .antes_sublogo se cree
+  la primera vez.
+- Que un segundo auto no herede el sub-logo ni el procesado del
+  anterior (selected se resetea; el procesado es por archivo, no
+  por auto).
+- Que el .jpg de origen (si lo hay) no cause doble entrada en el
+  picker (el basename se deduplica; el .png manda como fuente).
+
+================================================================
+8. ORDEN PARA MELISSA (cuando lo confirme)
+================================================================
+  1. Descargar a trabajo/: SubLogoPicker.java (actualizado con
+     procesado), instalar_sublogo_generador.txt (actualizado).
+     (SubLogo.java NO cambió; no hace falta re-descargarlo.)
+  2. python3 trabajo/instalar_sublogo_generador.txt
+     (Si el picker VIEJO ya estaba instalado, lo actualiza.)
+  3. bash trabajo/construir-totalfix.txt
+  4. adb install -r Drag_racing_totalfix.apk
+  5. Verificar en juego (ver el encabezado del instalador,
+     incluido el Top Secret procesado al elegirlo).
+  6. Si algo aborta en el pre-vuelo, pegar la salida tal cual
+     (no forzar nada).

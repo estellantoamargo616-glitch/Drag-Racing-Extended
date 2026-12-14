@@ -1,0 +1,131 @@
+#!/bin/bash
+# Commit beta 7.3 fix (6 dic).
+# Respalda el estado actual (TotalFix estable, APK LIMPIO con
+# 110 autos originales) en respaldo/beta-7.3-fix/:
+#  - el APK construido (Drag Racing Extended beta 7.3 fix.apk)
+#  - dec_totalfix completo (smali, assets, res)
+#  - cambios.txt con lo que trae esta version
+# Reemplaza a la beta 7.2 fix.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/hacer_commit_beta73fix.txt
+set -e
+cd "$(dirname "$0")/.."
+RESPALDO="respaldo/beta-7.3-fix"
+mkdir -p "$RESPALDO"
+echo "== Commit beta 7.3 fix =="
+# 1) construir el APK actual (por si no se construyo despues del ultimo parche)
+bash trabajo/construir-totalfix.txt
+# 2) copiar el APK con nombre de version
+cp Drag_racing_totalfix.apk "$RESPALDO/Drag Racing Extended beta 7.3 fix.apk"
+echo "APK: $(stat -c%s "$RESPALDO/Drag Racing Extended beta 7.3 fix.apk") B"
+# 3) copiar dec_totalfix completo
+rm -rf "$RESPALDO/dec_totalfix"
+cp -r dec_totalfix "$RESPALDO/dec_totalfix"
+echo "dec_totalfix copiado"
+# 4) cambios de esta version
+cat > "$RESPALDO/cambios.txt" <<'EOF'
+Beta 7.3 fix (6 dic 2026) - TotalFix estable, APK LIMPIO con 110 autos originales.
+Reemplaza a la beta 7.2 fix. Base: beta 7.2 fix + fixes del 5 y 6 dic.
+
+1) APK LIMPIO (5 dic 18:45, INSTALADO Y VERIFICADO).
+   - Solo los 110 autos originales (indices 0-109).
+   - Se quitaron los 20 horneados (respaldo completo en
+     trabajo/respaldo_limpio/ para volver a los 130 si hace
+     falta: cars.bin.antes_limpio + DealerGears.java.antes_limpio
+     + imagenes_horneados/).
+   - DealerGears BASE_COUNT=110, ORIGINAL_COUNT=110,
+     BAKED_GENERATED vacio. dealer_gears.txt limpio (0 lineas)
+     y cars_extra.bin vacio (4 B) en /sdcard/addcars/.
+   - ESTRATEGIA DUAL (decision Melissa): en cada mejora, dos
+     APKs — uno completo (con horneados) y otro limpio (110).
+     La limpia sirve por si hay una mejora considerable por la
+     que valga la pena hacer todos los autos otra vez.
+
+2) FIX PRECIO 0 CON PLANTILLA MANUAL (6 dic 04:08, INSTALADO).
+   - Sintoma: al crear con plantilla manual (p.ej. Golf), el
+     auto salia con precio 0 y nivel 1. Con auto-plantilla
+     (Elise) salia bien.
+   - CAUSA (hallazgo Melissa 5 dic 03:35 + investigacion):
+     los autos con nivel roto tienen PRECIO EN 0 (ints[0]=0).
+     El parche del TemplatePicker devuelve el nombre directo
+     sin correr el bucle si manualTemplate esta puesto, y el
+     bucle es el UNICO que lee el precio del registro de la
+     plantilla (le(base, descEnd) = ints[0]).
+   - FIX (CarForm.smali pickTemplate/pickCamionTemplate):
+     antes del return-object, lee el precio de la plantilla
+     manual con CarBuilder.find + le(base, descEnd) y lo
+     escribe en el int[]. Con null-checks. No toca tamano,
+     curvas, peso ni guardado.
+   - Verificado en juego (Melissa 6 dic 04:36): Silver Race
+     con lienzo Golf GTI + curva Evo X manual + Actualizar
+     salio con tamano GTI, precio y nivel bien (base 2, los
+     sliders si suben el nivel).
+
+3) FIX LIENZO SIN DESFASE (6 dic 04:26, INSTALADO).
+   - Sintoma: el tamano de lienzo iba atrasado 1 a 3 vueltas;
+     lo que se ponia en la vuelta 1 se aplicaba en la 2 o 3.
+   - CAUSA: la posicion elegida vivia solo en la vista del
+     Spinner (CarForm.sizeSpinner guarda la vista, no la
+     posicion). buildSizeSelector() crea un spinner NUEVO en
+     pos 0 cada vez y se llama en DOS lugares (CarForm.show
+     y SizeCompare.show), asi que cada cambio de dialogo
+     borraba la eleccion.
+   - FIX: nuevo estatico CarForm.sizePos:I; CarForm$7.
+     onItemSelected escribe sizePos al elegir; buildSizeSelector
+     restaura con setSelection(sizePos). Al terminar la
+     creacion exitosa, sizePos vuelve a 0 (Automatico) en
+     SizeCompare.doCreate (:cond_0) y CarForm$5.onClick
+     (:cond_13). Solo en exito; si falla, no se resetea.
+
+4) CURVA AUTO-SELECCIONADA POR EL LIENZO (6 dic 04:36,
+   HALLAZGO de Melissa, PENDIENTE DE ARREGLAR).
+   - Al cambiar el lienzo, la curva de potencia DE ESE LIENZO
+     se selecciona sola (p.ej. lienzo Golf GTI -> curva del
+     Golf). Se puede sobreescribir manual + Actualizar y queda
+     bien, pero puede dar problemas o causar confusion.
+   - Se arregla DESPUES de este commit.
+
+5) LO QUE YA TRAIA LA BETA 7.2 FIX (4 dic).
+   - PANTALLA GRIS CON GENERADOS resuelta: fix permanente en
+     DealerGears.getCarType (`if (f.exists()) {...}`) — sin
+     cars_extra.bin, salta directo a buscar el horneado por
+     nombre. REGLA (Melissa): nada critico fuera del APK.
+   - BUG LISTA DE MARCAS resuelto: logos de Pronello (140x26)
+     y Puma (68x100) horneados DENTRO del APK.
+   - Jesko a 9 marchas. Generador de 1 a 10 marchas.
+   - Regera horneado, a 1 marcha. Guarda nitro.
+   - Records mundiales: no se hace (servidor muerto).
+
+6) FIXES DEL 5 DIC (incluidos en esta version).
+   - DealerGears cache (huella de cars_extra.bin): el boton
+     CORRER ya no se queda como MI GARAGE tras crear un auto.
+   - CurvePicker (selector de curva de potencia): curva
+     CONCRETA, sin "Automatica" (decision Melissa).
+   - Auto-plantilla sin creados: la auto-plantilla ya no toma
+     creados (indice >= BASE_COUNT se salta).
+   - Lienzo/referencia: applySize usa cmpRef si hay una
+     puesta; el spinner de referencia lista TODOS los autos.
+   - NitroView por bbox: la vista previa encuadra el bbox del
+     contenido, como el juego.
+   - DealerGears parseo ".0": load() salta #mejoras/#nitro;
+     loadUpgrades/loadNitro con Math.round(Float.parseFloat).
+   - Parches de nivel v1+v2 (PlayerLayer): el nivel del
+     concesionario se calcula desde dealer_gears.txt.
+
+PENDIENTES (no en este commit):
+   - Arreglar que al cambiar el lienzo se seleccione sola la
+     curva de ese lienzo (punto 4 arriba).
+   - Parche de anclaje del NitroView (instalar_nitroview_
+     anclaje_carrera.txt): ENTREGADO, sin confirmar corrida.
+   - Blindaje defensivo del precio en CurvePicker.applyCurve
+     (instalar_curvepicker_precio.txt): ENTREGADO, sin correr.
+     La curva NO rompe el precio (verificado en codigo); el
+     culpable era la plantilla manual (punto 2).
+   - Re-crear los autos frescos en la limpia (Jetta VR6 Mk4,
+     Golf Clubsport S, VUHL 05, XTR, Pronello, Puma, Jesko,
+     Regera, Koenigsegg, Monte Carlo, Golf GTI 24/Mk1,
+     Mastretta MXT) con precio y nivel bien.
+EOF
+echo "cambios.txt escrito"
+echo "COMMIT BETA 7.3 FIX LISTO en $RESPALDO"
+ls -la "$RESPALDO"

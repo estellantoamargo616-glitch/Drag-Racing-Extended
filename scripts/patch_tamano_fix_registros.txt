@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FIX: el bloque de tamaño en CarForm$5 usaba registros v30-v33 en
+instrucciones de 4 bits (invoke, const/4, if-ne) y el build fallaba con
+"Invalid register: v30. Must be between v0 and v15".
+Solución: la lógica del tamaño se mueve a un método estático nuevo
+CarForm.applySize() (registros propios v0-v5, sin límite de 4 bits),
+y CarForm$5 solo lo llama con invoke-static sin argumentos.
+Requiere patch_tamano_lienzo_totalfix.txt + patch_tamano_presets_v2.txt ya aplicados.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_tamano_fix_registros.txt
+Respaldo .antes_fixreg de cada archivo que toca.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_fixreg"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+# ---------------------------------------------------------------- CarForm$5
+C5 = os.path.join(BASE, "CarForm$5.smali")
+print("== CarForm$5 ==")
+backup(C5)
+s5 = read(C5)
+# 1) .locals 34 -> 30 en onClick
+a5 = s5.find(".method public onClick(Landroid/view/View;)V")
+if a5 < 0:
+    print("ERROR: no se halló onClick"); sys.exit(1)
+b5 = s5.find(".locals 34", a5)
+if b5 < 0:
+    print("ERROR: no se halló .locals 34 en onClick (¿ya está en 30?)"); sys.exit(1)
+s5 = s5[:b5] + ".locals 30" + s5[b5 + len(".locals 34"):]
+print("  OK [c5-locals30]")
+# 2) quitar el bloque tsz_* y dejar solo la llamada a applySize()
+a = s5.find("    const/4 v30, 0x0\n\n    sput v30, Lcom/mod/ImageProc;->customW:I")
+if a < 0:
+    print("ERROR: no se halló el bloque tsz en CarForm$5"); sys.exit(1)
+b = s5.find("    :tsz_done\n", a)
+if b < 0:
+    print("ERROR: no se halló :tsz_done"); sys.exit(1)
+b = b + len("    :tsz_done\n")
+s5 = s5[:a] + "    invoke-static {}, Lcom/mod/CarForm;->applySize()V\n\n" + s5[b:]
+write(C5, s5)
+print("  OK [c5-applysize-call]")
+
+# ---------------------------------------------------------------- CarForm: método applySize()
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+s = read(CF)
+if "applySize()V" in s:
+    print("  applySize ya existe, no se agrega")
+else:
+    APPLY = """
+.method public static applySize()V
+    .locals 6
+
+    const/4 v0, 0x0
+
+    sput v0, Lcom/mod/ImageProc;->customW:I
+
+    sput v0, Lcom/mod/ImageProc;->customH:I
+
+    sget-object v0, Lcom/mod/CarForm;->sizeSpinner:Landroid/widget/Spinner;
+
+    if-eqz v0, :cond_done
+
+    invoke-virtual {v0}, Landroid/widget/Spinner;->getSelectedItemPosition()I
+
+    move-result v0
+
+    if-nez v0, :cond_1
+
+    goto :cond_done
+
+    :cond_1
+    const/4 v1, 0x1
+
+    if-ne v0, v1, :cond_2
+
+    const/16 v1, 0x110
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0x88
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_2
+    const/4 v1, 0x2
+
+    if-ne v0, v1, :cond_3
+
+    const/16 v1, 0x127
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0x82
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_3
+    const/4 v1, 0x3
+
+    if-ne v0, v1, :cond_4
+
+    const/16 v1, 0x170
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0xac
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_4
+    const/4 v1, 0x4
+
+    if-ne v0, v1, :cond_5
+
+    const/16 v1, 0x1d6
+
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v1, 0xef
+
+    sput v1, Lcom/mod/ImageProc;->customH:I
+
+    goto :cond_done
+
+    :cond_5
+    sget-object v1, Lcom/mod/CarForm;->sizeWEdit:Landroid/widget/EditText;
+
+    sget-object v2, Lcom/mod/CarForm;->sizeHEdit:Landroid/widget/EditText;
+
+    if-eqz v1, :cond_done
+
+    if-eqz v2, :cond_done
+
+    invoke-virtual {v1}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-virtual {v1}, Ljava/lang/String;->length()I
+
+    move-result v0
+
+    if-eqz v0, :cond_done
+
+    const/4 v3, 0x4
+
+    if-le v0, v3, :cond_done
+
+    invoke-static {v1}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v1
+
+    invoke-virtual {v2}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v2}, Ljava/lang/String;->length()I
+
+    move-result v0
+
+    if-eqz v0, :cond_done
+
+    const/4 v3, 0x4
+
+    if-le v0, v3, :cond_done
+
+    invoke-static {v2}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v2
+
+    const/16 v0, 0xc8
+
+    if-ge v1, v0, :cond_whi
+
+    const/16 v1, 0xc8
+
+    :cond_whi
+    const/16 v0, 0x320
+
+    if-le v1, v0, :cond_wok
+
+    move v1, v0
+
+    :cond_wok
+    const/16 v0, 0x64
+
+    if-ge v2, v0, :cond_hhi
+
+    const/16 v2, 0x64
+
+    :cond_hhi
+    const/16 v0, 0x190
+
+    if-le v2, v0, :cond_hok
+
+    move v2, v0
+
+    :cond_hok
+    sput v1, Lcom/mod/ImageProc;->customW:I
+
+    sput v2, Lcom/mod/ImageProc;->customH:I
+
+    :cond_done
+    return-void
+.end method
+"""
+    # Insertar al final del archivo
+    if not s.endswith("\n"):
+        s += "\n"
+    write(CF, s + APPLY)
+    print("  OK [cf-applysize]")
+
+print("LISTO. Marca: cond_tamano_fixreg")
+print("Ahora vuelve a construir: bash trabajo/construir-totalfix.txt")

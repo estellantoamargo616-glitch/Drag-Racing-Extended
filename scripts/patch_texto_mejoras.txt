@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+TEXTO MEJORAS/PROBAR segun el auto (2 dic).
+El boton x=495 dice "MEJORAS" solo si el auto seleccionado es GENERADO
+(horneado o no); en un ORIGINAL vuelve a decir "PROBAR".
+El texto del boton vive en su campo mText (un cm.graphics.Text) y se
+cambia con Text.setText(CharSequence); lo hace DealerGears.updateTestButton
+(por reflexion). El gancho es CarLotView.setCurrentCar, justo despues
+de asignar mSelectedCar/mSelectedCarIdx (ahi la seleccion ya quedo).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_texto_mejoras.txt
+Despues: python3 trabajo/patch_tuner_gen.txt && bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+(El patch_tuner_gen recompila DealerGears.java con updateTestButton.)
+Respaldo: CarLotView.smali.antes_texto
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+
+if "updateTestButton" in s:
+    print("Ya aplicado (updateTestButton en CarLotView). Nada que hacer.")
+    sys.exit(0)
+
+if not os.path.exists(P + ".antes_texto"):
+    shutil.copy2(P, P + ".antes_texto")
+
+# Ancla: en setCurrentCar, despues de asignar mSelectedCarIdx.
+ANCLA = """    iput v0, p0, Lcom/creativemobile/engine/view/CarLotView;->mSelectedCarIdx:I
+
+    const/4 v0, -0x1"""
+NUEVO = """    iput v0, p0, Lcom/creativemobile/engine/view/CarLotView;->mSelectedCarIdx:I
+
+    # --- Texto MEJORAS/PROBAR segun el auto seleccionado ---
+    iget-object v0, p0, Lcom/creativemobile/engine/view/CarLotView;->mSelectedCar:Lcom/creativemobile/engine/game/Car;
+
+    invoke-static {p0, v0}, Lcom/mod/DealerGears;->updateTestButton(Ljava/lang/Object;Ljava/lang/Object;)V
+
+    const/4 v0, -0x1"""
+if ANCLA not in s:
+    print("ERROR: no encontré el ancla en setCurrentCar (iput mSelectedCarIdx + const -1). Revisa el archivo.")
+    sys.exit(1)
+
+s = s.replace(ANCLA, NUEVO, 1)
+with open(P, "w", encoding="utf-8") as f:
+    f.write(s)
+print("OK [CarLotView.setCurrentCar -> actualiza texto MEJORAS/PROBAR]")
+print("Ahora: python3 trabajo/patch_tuner_gen.txt && bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

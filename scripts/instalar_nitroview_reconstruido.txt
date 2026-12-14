@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+RECONSTRUCCION DE LA VISTA PREVIA DEL NITRO (NitroView) TAL CUAL LA
+DOCUMENTACION — 6 dic 2026.
+Melissa: "hay que reconstruir toda la vista previa del nitro tal cual
+esta en la documentacion a ver si eso es". Los originales estan bien;
+los creados/horneados siguen saliendo descuadrados en el nitro.
+La vista previa acumulo parches (recal40, desvio50, offset, bbox,
+anclaje) y se desvio de la doc.
+
+DOCUMENTO (como-se-hizo-el-apk-drag-racing.txt, seccion 4, [CONFIRMADO]):
+  - Ancla: esquina sup-izq de la flama = (nitroX - 0.65, nitroY - 5.5).
+    flameL() = nitroX - 0.65; flameT() = nitroY - 5.5;
+    setFlame(l,t): nitroX = round(l + 0.65), nitroY = round(t + 5.5),
+    limites X -400..400, Y -100..300.
+  - Arrastrar: zona de agarre 20*densidad px MAS GRANDE que la flama;
+    el arrastre usa offX/offY para no saltar.
+  - Tocar el escape: pone la BASE de la flama (borde derecho) en el
+    punto: setFlame(bx(x) - ancho, by(y) - alto/2).
+  - Cruz BLANCA marca la base: (flameL + ancho, flameT + alto/2).
+  - Sin nitro.png: marcador naranja de respaldo.
+  - Texto: "Nitro: (x, y) - arrastra la flama naranja hasta el escape,
+    o toca el escape." Boton: "Listo (guardar nitro y cerrar)".
+  - Flama: nitro.png 67x88, 4 cuadros de 67x22; solo el cuadro de arriba.
+  - SOLO CAMIONES (CarForm, donde isTruck ya se conoce): nitroY += 35,
+    tope 300. Boxer: editor Y=120 -> carrera Y=155. Normales y 4x4 no.
+  - El bbox se CONSERVA (el juego encuadra por bbox, llave de oro);
+    la doc no lo contradice (no habla del encuadre) y sin el bbox el
+    ancla sola no alinea a todos los tamanos.
+
+QUE HACE ESTE INSTALADOR (2 partes):
+  A) Reconstruye el NitroView desde el Java (WheelPicker_rin_indep.txt,
+     que YA coincide con la doc: ancla, bbox, arrastre, toque, cruz,
+     marcador naranja, texto/boton, flama 67x22). Genera WheelPicker.java
+     con crear_wheelpicker_scroll.txt (la logica del NitroView NO cambia),
+     compila (javac + d8 + baksmali, mismos stubs que
+     instalar_wheelpicker_scroll.txt) e instala SOLO
+     WheelPicker$NitroView.smali, reemplazando el parcheado vivo
+     (recal40/desvio50/bbox/anclaje). NO toca los demas WheelPicker*
+     (scroll/corte de rin quedan intactos).
+  B) Agrega la correccion +35 de camiones en CarForm$5.smali (donde
+     v25=1 si es camion tipo 2, nitroY en v13): si es camion, nitroY
+     += 35 con tope 300, antes del create. La correccion NO estaba en
+     el CarForm de TotalFix (se perdio al pasar de CarForm.java a smali).
+Respaldos: WheelPicker$NitroView.smali.antes_reconstruido y
+CarForm$5.smali.antes_nitro35 (no se sobrescriben).
+Idempotente: Parte A compara md5 del compilado con el instalado;
+Parte B busca su marca. Aborto limpio si falta una ancla o el compile.
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_nitroview_reconstruido.txt
+Despues: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob, hashlib, re
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+TRABAJO = "trabajo"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+def md5(p):
+    h = hashlib.md5()
+    with open(p, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+# ================================================================ A) NitroView
+print("== A) Reconstruir NitroView desde el Java (doc seccion 4) ==")
+gen = os.path.join(TRABAJO, "crear_wheelpicker_scroll.txt")
+src_txt = os.path.join(TRABAJO, "WheelPicker_rin_indep.txt")
+if not os.path.exists(gen):
+    print("ERROR: falta trabajo/crear_wheelpicker_scroll.txt"); sys.exit(1)
+if not os.path.exists(src_txt):
+    print("ERROR: falta trabajo/WheelPicker_rin_indep.txt"); sys.exit(1)
+run([sys.executable, gen], "generar")
+java_src = os.path.join(TRABAJO, "WheelPicker.java")
+if not os.path.exists(java_src):
+    print("ERROR: no se genero", java_src); sys.exit(1)
+
+print("== Compilar WheelPicker.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+shutil.copy2(java_src, "java/src/com/mod/WheelPicker.java")
+os.makedirs("java/stub/com/mod", exist_ok=True)
+stub_ip = os.path.join("java/stub/com/mod", "ImageProc.java")
+with open(stub_ip, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class ImageProc {\n"
+            "    public static final int W = 272, H = 136, DW = 43;\n"
+            "    public static int[] disk(int[] src, int sw, int sh, double cx, double cy, double r) { return null; }\n"
+            "}\n")
+stub_ci = os.path.join("java/stub/com/mod", "CarImages.java")
+with open(stub_ci, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class CarImages {\n"
+            "    public static double frontWheelY = -1;\n"
+            "    public static String create(String photo, String name, String outDir,\n"
+            "                                double rear, double front, double wheelY,\n"
+            "                                double rimR, double rimF, String lockedRim) { return null; }\n"
+            "}\n")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/WheelPicker.java",
+     stub_ip, stub_ci], "javac")
+clases = sorted(glob.glob("java/out/com/mod/*.class"))
+if not clases:
+    print("ERROR: javac no genero clases"); sys.exit(1)
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+
+fresh = "java/smali/com/mod/WheelPicker$NitroView.smali"
+if not os.path.exists(fresh):
+    print("ERROR: baksmali no genero WheelPicker$NitroView.smali"); sys.exit(1)
+# Verificacion: el reconstruido debe llevar el ancla de carrera (0.65f).
+txt = read(fresh)
+if "0.65f" not in txt and "0x3f266666" not in txt:
+    print("AVISO: el NitroView compilado no muestra el 0.65f del ancla;")
+    print("  se instala igual (el Java lo trae), pero revisa en juego.")
+dst = os.path.join(BASE, "WheelPicker$NitroView.smali")
+if os.path.exists(dst) and md5(dst) == md5(fresh):
+    print("  NitroView ya reconstruido (md5 igual, se salta)")
+else:
+    if os.path.exists(dst):
+        bak = dst + ".antes_reconstruido"
+        if not os.path.exists(bak):
+            shutil.copy2(dst, bak)
+            print("  respaldo:", bak)
+    shutil.copy2(fresh, dst)
+    print("  OK [WheelPicker$NitroView.smali reconstruido per doc]")
+
+# ================================================================ B) +35 camiones
+print("== B) Correccion +35 solo camiones (CarForm$5) ==")
+CF5 = os.path.join(BASE, "CarForm$5.smali")
+MARK35 = "nitro_truck_fin_35"
+if not os.path.exists(CF5):
+    print("AVISO: no esta", CF5, "(el +35 queda pendiente)")
+
+else:
+    s = read(CF5)
+    if MARK35 in s:
+        print("  +35 ya aplicado (se salta)")
+    else:
+        # Ancla: el calculo de v25 (1 si tipo==2 Camion) y el :goto_2.
+        # Se inserta el +35 entre :goto_2 y el if-eqz v25, :cond_e.
+        pat = re.compile(
+            r"(    const/16 v25, 0x0\n\n    :goto_2\n)"
+            r"(    if-eqz v25, :cond_e\n)",
+            re.MULTILINE)
+        m = pat.search(s)
+        if not m:
+            print("AVISO: no se encontro el ancla del +35 en CarForm$5")
+            print("  (el smali vivo difiere de la referencia del 2 dic;")
+            print("   el NitroView ya quedo reconstruido, el +35 queda")
+            print("   pendiente — avisa con la salida y se ajusta).")
+        else:
+            patch = (
+                "    # --- correccion nitro camiones +35 (doc 4.6) ---\n"
+                "    if-eqz v25, :nitro_truck_fin_35\n"
+                "    add-int/lit8 v13, v13, 0x23\n"
+                "    const/16 v4, 0x12c\n"
+                "    if-le v13, v4, :nitro_truck_fin_35\n"
+                "    const/16 v13, 0x12c\n"
+                "    :nitro_truck_fin_35\n"
+            )
+            s2 = s[:m.start(2)] + patch + s[m.start(2):]
+            bak = CF5 + ".antes_nitro35"
+            if not os.path.exists(bak):
+                shutil.copy2(CF5, bak)
+                print("  respaldo:", bak)
+            write(CF5, s2)
+            print("  OK [+35 camiones en CarForm$5]")
+
+print("RECONSTRUCCION NITROVIEW LISTA.")
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Verificar en juego (auto NUEVO, no uno viejo con nitro guardado):")
+print("  - tocar el escape en la vista previa -> la flama debe caer en el")
+print("    escape en carrera, sin corregir a mano.")
+print("  - camion (Peterbilt/Daycab/Thor): el +35 debe aplicar (la flama")
+print("    ya no debe quedar 35 px arriba del escape en carrera).")
+print("  - los nitros viejos calibrados en carrera (XTR, Clubsport) NO se")
+print("    retocan: caen bien en carrera aunque se vean corridos en la previa.")

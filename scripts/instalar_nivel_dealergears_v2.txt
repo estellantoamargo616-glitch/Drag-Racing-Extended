@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Parche v2: el NIVEL del concesionario se calcula desde dealer_gears.txt
+COMPLETO (marchas + mejoras), no solo mejoras (TotalFix, 5 dic).
+
+PROBLEMA (verificado en juego 18:23):
+- El parche v1 (instalar_nivel_dealergears.txt) aplica solo
+  DealerGears.applyUpgradesToCar (mejoras) en PlayerLayer
+  (getCarByLevelCount y getBaseCar). Eso arreglo a los Huayra_Ford
+  y al Tramontana_test (ya no se caen de nivel).
+- PERO los Huayra_Spyder/_A SIGUEN en nivel 1 aunque los sliders
+  esten al tope. Causa: el nivel tambien depende de las MARCHAS, y
+  los Spyder tienen las marchas del dealer_gears DISTINTAS a las del
+  registro (Spyder: dealer 3a=1.3415 4a=0.923 vs registro 3a=1.1637
+  4a=0.69; Spyder_A: dealer 4a=0.923 vs registro 4a=0.69). El nivel
+  se calcula con las marchas del REGISTRO (las no tuneadas) mientras
+  el tuner y la carrera usan las del dealer_gears (las tuneadas).
+  Los Ford funcionan porque sus marchas coinciden en ambos lados.
+- Tambien cubre a cualquier otro auto cuyas marchas del dealer_gears
+  difieran del registro (es general, no por auto).
+
+PARCHE v2 (en PlayerLayer.smali, mismos 2 puntos que v1):
+  A) getCarByLevelCount(): tras setUpgrades(guardado), aplicar
+     DealerGears.applyToCar(car, nombre) [final+marchas+nitro] y
+     DealerGears.applyUpgradesToCar(car, nombre) [mejoras].
+  B) getBaseCar(): antes del return, lo mismo.
+  Orden: applyToCar primero y applyUpgradesToCar despues, igual que
+  en DealerGears (el metodo que aplica a un setting/carrera).
+- Seguro para originales sin entrada en dealer_gears.txt:
+  applyToCar no hace nada si getGears devuelve null, y
+  applyUpgradesToCar no hace nada si getUpgrades devuelve null.
+- Si v1 ya esta instalado (caso normal: Melissa ya lo corrio), este
+  instalador SOLO agrega la llamada a applyToCar antes de la de
+  applyUpgradesToCar que ya existe. Si no hay nada (build fresca),
+  aplica las dos llamadas completas. Idempotente.
+
+El instalador parsea el PlayerLayer.smali REAL de dec_totalfix en
+tiempo de ejecucion y aborta limpio si las anclas no coinciden.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_nivel_dealergears_v2.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, re
+
+MARK = "PARCHE NIVEL DEALERGEARS"
+MARK_V2 = "PARCHE NIVEL DEALERGEARS V2"
+BACKUP_SUFFIX = ".antes_nivel_dealergears"
+TARGET = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/PlayerLayer.smali"
+DG_UPG = "Lcom/mod/DealerGears;->applyUpgradesToCar(Ljava/lang/Object;Ljava/lang/String;)V"
+DG_GEAR = "Lcom/mod/DealerGears;->applyToCar(Ljava/lang/Object;Ljava/lang/String;)V"
+
+def fail(msg):
+    print("ERROR:", msg)
+    sys.exit(1)
+
+def is_code(ln):
+    s = ln.strip()
+    return bool(s) and not s.startswith(".line") and not s.startswith("#")
+
+def find_method(lines, sig):
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.strip().startswith(".method") and sig in ln:
+            start = i
+            break
+    if start is None:
+        return None, None
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip().startswith(".end method"):
+            return start, j
+    return start, None
+
+def parse_invoke_regs(line):
+    m = re.search(r'\{([^}]*)\}', line)
+    if not m:
+        return []
+    return [r.strip() for r in m.group(1).split(",") if r.strip()]
+
+def find_upg_call(lines, start, end):
+    """Indice de la llamada a applyUpgradesToCar dentro del metodo, o None."""
+    for i in range(start, end):
+        if DG_UPG in lines[i]:
+            return i
+    return None
+
+def find_gear_call(lines, start, end):
+    for i in range(start, end):
+        if DG_GEAR in lines[i]:
+            return i
+    return None
+
+# ---------- Parche A: getCarByLevelCount ----------
+def patch_level_count(lines):
+    start, end = find_method(lines, "getCarByLevelCount()[I")
+    if start is None or end is None:
+        fail("no se hallo el metodo getCarByLevelCount en PlayerLayer.smali")
+    if find_gear_call(lines, start, end) is not None:
+        print("Parche A v2 (getCarByLevelCount): applyToCar ya estaba, se salta.")
+        return lines, False
+    upg = find_upg_call(lines, start, end)
+    if upg is not None:
+        # v1 ya aplicado: agregar applyToCar ANTES del applyUpgradesToCar.
+        regs = parse_invoke_regs(lines[upg])
+        if len(regs) != 2:
+            fail("Parche A v2: applyUpgradesToCar sin 2 registros")
+        car, name = regs[0], regs[1]
+        ins = [
+            "    # " + MARK_V2 + ": las marchas de dealer_gears.txt tambien mandan\n",
+            "    invoke-static {%s, %s}, %s\n" % (car, name, DG_GEAR),
+            "\n",
+        ]
+        return lines[:upg] + ins + lines[upg:], True
+    # Sin v1: aplicar las dos llamadas con la logica de ancla de v1.
+    set_idx = None
+    lvl_idx = None
+    for i in range(start, end):
+        s = lines[i].strip()
+        if "Lcom/creativemobile/engine/game/Car;->setUpgrades([I)V" in s:
+            set_idx = i
+        elif set_idx is not None and "Lcom/creativemobile/engine/game/Car;->getCarLevel()I" in s:
+            lvl_idx = i
+            break
+    if set_idx is None:
+        fail("Parche A v2: no se hallo setUpgrades en getCarByLevelCount")
+    if lvl_idx is None:
+        fail("Parche A v2: no se hallo getCarLevel tras setUpgrades")
+    for i in range(set_idx + 1, lvl_idx):
+        if is_code(lines[i]):
+            fail("Parche A v2: hay codigo entre setUpgrades y getCarLevel")
+    regs = parse_invoke_regs(lines[set_idx])
+    if len(regs) != 2:
+        fail("Parche A v2: setUpgrades no tiene 2 registros")
+    car, arr = regs[0], regs[1]
+    regs2 = parse_invoke_regs(lines[lvl_idx])
+    if len(regs2) != 1 or regs2[0] != car:
+        fail("Parche A v2: getCarLevel no usa el mismo registro del auto")
+    ins = [
+        "    # " + MARK_V2 + ": marchas y mejoras de dealer_gears.txt mandan\n",
+        "    invoke-virtual {%s}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;\n" % car,
+        "\n",
+        "    move-result-object %s\n" % arr,
+        "\n",
+        "    invoke-static {%s, %s}, %s\n" % (car, arr, DG_GEAR),
+        "\n",
+        "    invoke-static {%s, %s}, %s\n" % (car, arr, DG_UPG),
+        "\n",
+    ]
+    return lines[:lvl_idx] + ins + lines[lvl_idx:], True
+
+# ---------- Parche B: getBaseCar ----------
+def patch_get_base_car(lines):
+    start, end = find_method(
+        lines,
+        "getBaseCar(Lcm/graphics/EngineInterface;I)Lcom/creativemobile/engine/game/Car;")
+    if start is None or end is None:
+        fail("no se hallo el metodo getBaseCar en PlayerLayer.smali")
+    if find_gear_call(lines, start, end) is not None:
+        print("Parche B v2 (getBaseCar): applyToCar ya estaba, se salta.")
+        return lines, False
+    upg = find_upg_call(lines, start, end)
+    if upg is not None:
+        regs = parse_invoke_regs(lines[upg])
+        if len(regs) != 2:
+            fail("Parche B v2: applyUpgradesToCar sin 2 registros")
+        car, name = regs[0], regs[1]
+        ins = [
+            "    # " + MARK_V2 + ": las marchas de dealer_gears.txt tambien mandan\n",
+            "    invoke-static {%s, %s}, %s\n" % (car, name, DG_GEAR),
+            "\n",
+        ]
+        return lines[:upg] + ins + lines[upg:], True
+    ret_idx = None
+    ret_reg = None
+    for i in range(end - 1, start, -1):
+        m = re.match(r'\s*return-object\s+(v\d+)\s*$', lines[i])
+        if m:
+            ret_idx = i
+            ret_reg = m.group(1)
+            break
+    if ret_idx is None:
+        fail("Parche B v2: no se hallo return-object en getBaseCar")
+    found_setup = False
+    for i in range(start, ret_idx):
+        if "setupCarTexturesUi" in lines[i]:
+            found_setup = True
+    if not found_setup:
+        fail("Parche B v2: no se hallo setupCarTexturesUi antes del return")
+    cands = ["v1", "v2", "v3"]
+    name_reg = None
+    for c in cands:
+        if c != ret_reg:
+            name_reg = c
+            break
+    if name_reg is None:
+        fail("Parche B v2: no hay registro libre para el nombre")
+    ins = [
+        "    # " + MARK_V2 + ": marchas y mejoras de dealer_gears.txt mandan\n",
+        "    invoke-virtual {%s}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;\n" % ret_reg,
+        "\n",
+        "    move-result-object %s\n" % name_reg,
+        "\n",
+        "    invoke-static {%s, %s}, %s\n" % (ret_reg, name_reg, DG_GEAR),
+        "\n",
+        "    invoke-static {%s, %s}, %s\n" % (ret_reg, name_reg, DG_UPG),
+        "\n",
+    ]
+    return lines[:ret_idx] + ins + lines[ret_idx:], True
+
+def main():
+    if not os.path.exists(TARGET):
+        fail("no existe " + TARGET + " (¿dec_totalfix en la raiz del proyecto?)")
+    bak = TARGET + BACKUP_SUFFIX
+    if not os.path.exists(bak):
+        shutil.copy2(TARGET, bak)
+        print("Respaldo:", bak)
+    else:
+        print("Respaldo ya existe:", bak)
+    with open(TARGET, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    lines, a = patch_level_count(lines)
+    lines, b = patch_get_base_car(lines)
+    with open(TARGET, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+    if a:
+        print("OK [A] getCarByLevelCount: applyToCar + applyUpgradesToCar.")
+    if b:
+        print("OK [B] getBaseCar: applyToCar + applyUpgradesToCar.")
+    if not a and not b:
+        print("El parche v2 ya estaba aplicado, no se toco nada.")
+        return
+    print("PARCHE NIVEL DEALERGEARS V2 APLICADO en " + TARGET)
+    print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    print("Prueba: Huayra_Spyder/_A ya no en nivel 1; _R_ en 7; XTR y 05_RR")
+    print("en su nivel; Tramontana_test se queda en 8; GTE sigue 1->2;")
+    print("BMW_M3 original sin tunear sin cambios.")
+
+if __name__ == "__main__":
+    main()

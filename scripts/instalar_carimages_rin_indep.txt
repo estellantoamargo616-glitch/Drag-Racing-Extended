@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+INSTALAR CARIMAGES RIN INDEP — instala el CarImages con el create de
+9 args (rin trasero + rin delantero + rin fijado) que necesita el
+WheelPicker mejorado (3 dic).
+PROBLEMA: al picar "Vista previa" (la del nitro) el juego se rompe.
+Causa: el CarImages de dec_totalfix es el VIEJO (solo tiene create de
+6 y 7 args). El WheelPicker mejorado llama al create de 9 args
+(photo, name, outDir, rear, front, wheelY, rimR, rimF, lockedRim)
+y al no existir tira NoSuchMethodError y se cierra el juego.
+SOLUCIÓN: compilar CarImages_rin_indep.txt (que trae los create de
+6, 7, 8 y 9 args) e instalar solo CarImages.smali. El ImageProc NO
+se toca (sus parches de tamaños quedan intactos); solo se usa un stub
+para compilar.
+Requiere en trabajo/: CarImages_rin_indep.txt
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/instalar_carimages_rin_indep.txt
+Después: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, sys, shutil, subprocess, glob
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def run(cmd, tag):
+    print("  $", " ".join(cmd))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR [%s]:\n%s\n%s" % (tag, r.stdout, r.stderr))
+        sys.exit(1)
+
+SRC = "trabajo/CarImages_rin_indep.txt"
+if not os.path.exists(SRC):
+    print("ERROR: no está", SRC, "(baja CarImages_rin_indep.txt a trabajo/)"); sys.exit(1)
+shutil.copy2(SRC, "trabajo/CarImages.java")
+print("== Compilar CarImages.java ==")
+os.makedirs("java/src/com/mod", exist_ok=True)
+os.makedirs("java/out", exist_ok=True)
+os.makedirs("java/dex", exist_ok=True)
+os.makedirs("java/stub/com/mod", exist_ok=True)
+shutil.copy2("trabajo/CarImages.java", "java/src/com/mod/CarImages.java")
+# Stub de ImageProc SOLO para compilar (no se instala).
+stub_ip = os.path.join("java/stub/com/mod", "ImageProc.java")
+with open(stub_ip, "w", encoding="utf-8") as f:
+    f.write("package com.mod;\n"
+            "public class ImageProc {\n"
+            "    public static int W = 272;\n"
+            "    public static int H = 136;\n"
+            "    public static final int DW = 43;\n"
+            "    public static void removeBg(int[] px, int w, int h, int t) {}\n"
+            "    public static int[] composeCar(int[] px, int w, int h, double r, double f, double y) { return null; }\n"
+            "    public static double carScale(int w, double r, double f) { return 0; }\n"
+            "    public static int[] disk(int[] src, int sw, int sh, double cx, double cy, double r) { return null; }\n"
+            "    public static int[] spin(int[] dk) { return null; }\n"
+            "}\n")
+home = os.path.expanduser("~")
+run(["javac", "--release", "8", "-cp",
+     os.path.join(home, "Android/platforms/android-34/android.jar"),
+     "-d", "java/out", "java/src/com/mod/CarImages.java", stub_ip], "javac")
+clases = sorted(glob.glob("java/out/com/mod/CarImages*.class") + glob.glob("java/out/com/mod/ImageProc.class"))
+print("  clases:", len(clases))
+run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+     "--output", "java/dex"] + clases, "d8")
+run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"], "baksmali")
+print("== Instalar CarImages.smali (solo ese) ==")
+src = "java/smali/com/mod/CarImages.smali"
+if not os.path.exists(src):
+    print("ERROR: baksmali no generó", src); sys.exit(1)
+dst = os.path.join(BASE, "CarImages.smali")
+if os.path.exists(dst):
+    bak = dst + ".antes_rinindep"
+    if not os.path.exists(bak):
+        shutil.copy2(dst, bak)
+        print("  respaldo:", bak)
+shutil.copy2(src, dst)
+print("  OK [CarImages.smali] (con create de 9 args: rimR, rimF, lockedRim)")
+print("LISTO. Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")

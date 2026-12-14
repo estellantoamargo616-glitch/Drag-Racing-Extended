@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+# inventario_23.txt - inventario de autos NO originales (idx >= 110) en
+# todos los cars.bin de los respaldos + APKs + creados del telefono.
+# Para armar la lista de los 23 del build de 133 (22 horneados + GTI
+# 2017) + los de la beta 7.2 fix. De los repetidos, mandan los de la
+# beta 7.2 fix (regla de Melissa, 9 dic).
+# SOLO LEE: no toca nada del proyecto ni del telefono (las copias que
+# baja van a /tmp/inventario_23/).
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/inventario_23.txt
+import glob
+import os
+import struct
+import subprocess
+import sys
+import zipfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+TMP = "/tmp/inventario_23"
+os.makedirs(TMP, exist_ok=True)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    start = o
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4
+    maxY = 0.0
+    for _ in range(m):
+        y = struct.unpack_from('<f', d, o + 4)[0]
+        if y > maxY:
+            maxY = y
+        o += 8
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    s1, o = read_utf(d, o)
+    s2, o = read_utf(d, o)
+    o += 8 + 12
+    w1, o = read_utf(d, o)
+    w2, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return {'name': name, 'desc': desc, 'logo': logo,
+            'maxY': maxY, 'm': m, 'start': start, 'end': o}
+
+
+def parse_bin(data, count_off, rec_off):
+    count = struct.unpack_from('<I', data, count_off)[0]
+    recs = []
+    o = rec_off
+    for _ in range(count):
+        r = parse_record(data, o)
+        recs.append(r)
+        o = r['end']
+    return count, recs, o
+
+
+def check_imgs_file(base, name, logo):
+    """base = carpeta que contiene assets/. Devuelve lista de faltantes."""
+    faltan = []
+    for f in (name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png"):
+        if not os.path.exists(os.path.join(base, "assets", "graphics",
+                                           "cars", f)):
+            faltan.append(f)
+    if not os.path.exists(os.path.join(base, "assets", "graphics",
+                                       "logos", logo + ".png")):
+        faltan.append("logo:" + logo + ".png")
+    return faltan
+
+
+def check_imgs_zip(names, name, logo):
+    faltan = []
+    for f in (name + "_Detail.png", name + "_Disk.png",
+              name + "_Disk_b.png"):
+        if "assets/graphics/cars/" + f not in names:
+            faltan.append(f)
+    if "assets/graphics/logos/" + logo + ".png" not in names:
+        faltan.append("logo:" + logo + ".png")
+    return faltan
+
+
+def scan_file_bin(path):
+    try:
+        data = open(path, 'rb').read()
+        count, recs, end = parse_bin(data, 8, 12)
+    except Exception as e:
+        print(f"== FUENTE: {path} -> ERROR al parsear: {e}")
+        return None
+    base = os.path.dirname(os.path.dirname(path))
+    return {'path': path, 'count': count, 'recs': recs, 'base': base,
+            'kind': 'bin'}
+
+
+def scan_apk(path):
+    try:
+        z = zipfile.ZipFile(path)
+        names = set(z.namelist())
+        if 'assets/cars.bin' not in names:
+            print(f"== FUENTE: {path} -> sin assets/cars.bin, se salta")
+            return None
+        data = z.read('assets/cars.bin')
+        count, recs, end = parse_bin(data, 8, 12)
+    except Exception as e:
+        print(f"== FUENTE: {path} -> ERROR al parsear: {e}")
+        return None
+    return {'path': path, 'count': count, 'recs': recs, 'names': names,
+            'kind': 'apk'}
+
+
+def imprimir_fuente(src):
+    recs = src['recs']
+    extra = [r for i, r in enumerate(recs) if i >= 110]
+    print(f"== FUENTE: {src['path']}")
+    print(f"   {src['count']} autos en total, {len(extra)} no originales "
+          f"(idx >= 110)")
+    for i, r in enumerate(recs):
+        if i < 110:
+            continue
+        if src['kind'] == 'bin':
+            faltan = check_imgs_file(src['base'], r['name'], r['logo'])
+        else:
+            faltan = check_imgs_zip(src['names'], r['name'], r['logo'])
+        aviso = ""
+        if r['maxY'] == 0:
+            aviso = "  <-- CURVA EN CEROS"
+        imgs = "imgs OK" if not faltan else "FALTAN: " + ", ".join(faltan)
+        print(f"   idx {i:3d}  {r['name']:<32} | {r['desc']:<32} | "
+              f"logo {r['logo']:<16} | curva m={r['m']} "
+              f"maxY {r['maxY']:.0f} | {imgs}"
+              f"{aviso}")
+    orig_con_curva = sum(1 for r in recs[:110] if r['maxY'] > 0)
+    extra_con_curva = sum(1 for r in extra if r['maxY'] > 0)
+    print(f"   curvas con maxY>0: originales "
+          f"{orig_con_curva}/{min(110, len(recs))}; no originales "
+          f"{extra_con_curva}/{len(extra)}")
+    return extra
+
+
+def adb(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        return p.stdout.strip(), p.stderr.strip(), p.returncode
+    except Exception as e:
+        return "", str(e), 1
+
+
+fuentes = []
+
+# 1) todos los cars.bin bajo respaldo/ y respaldo-v3/
+#    (se excluye assets/graphics/cars.bin: copia extraviada, no es el bin)
+for path in sorted(glob.glob(os.path.join(ROOT, "respaldo", "**",
+                                          "cars.bin"), recursive=True) +
+                   glob.glob(os.path.join(ROOT, "respaldo-v3", "**",
+                                          "cars.bin"), recursive=True)):
+    if "/graphics/" in path:
+        continue
+    src = scan_file_bin(path)
+    if src:
+        fuentes.append(src)
+
+# 2) dec_* de la raiz del proyecto (dec_totalfix y demas)
+for path in sorted(glob.glob(os.path.join(ROOT, "dec_*", "assets",
+                                          "cars.bin"))):
+    src = scan_file_bin(path)
+    if src:
+        fuentes.append(src)
+
+# 3) APKs del proyecto (raiz, respaldo/, respaldo-v3/)
+apks = sorted(set(glob.glob(os.path.join(ROOT, "*.apk")) +
+                  glob.glob(os.path.join(ROOT, "respaldo", "**", "*.apk"),
+                            recursive=True) +
+                  glob.glob(os.path.join(ROOT, "respaldo-v3", "**",
+                                         "*.apk"), recursive=True)))
+for path in apks:
+    src = scan_apk(path)
+    if src:
+        fuentes.append(src)
+
+# 4) APKs en /sdcard/Download/ del telefono (los 2 recuperados)
+#    OJO: los nombres llevan espacios, se parte por LINEA, no por palabra.
+out, err, rc = adb(["adb", "shell", "ls", "/sdcard/Download/*.apk"])
+if rc == 0 and out:
+    apks_tel = [a.strip().rstrip('\r') for a in out.splitlines()
+                if a.strip()]
+    print(f"-- en /sdcard/Download/ hay {len(apks_tel)} APK(s):")
+    for a in apks_tel:
+        print(f"   {a}")
+    for apk in apks_tel:
+        if "rag" not in apk.lower() and "drag" not in apk.lower():
+            continue
+        local = os.path.join(TMP, os.path.basename(apk))
+        print(f"-- bajando {apk} a {local} ...")
+        _, err2, rc2 = adb(["adb", "pull", apk, local])
+        if rc2 == 0 and os.path.exists(local):
+            src = scan_apk(local)
+            if src:
+                fuentes.append(src)
+        else:
+            print(f"   no se pudo bajar {apk}: {err2}")
+else:
+    print("-- ADB: no se ven APKs en /sdcard/Download/ (o sin telefono)")
+    if err:
+        print(f"   adb dice: {err}")
+
+# 5) creados actuales del telefono (para ver si alguno ya esta)
+out, err, rc = adb(["adb", "pull", "/sdcard/addcars/cars_extra.bin",
+                    os.path.join(TMP, "cars_extra.bin")])
+creados = []
+if rc == 0 and os.path.exists(os.path.join(TMP, "cars_extra.bin")):
+    try:
+        data = open(os.path.join(TMP, "cars_extra.bin"), 'rb').read()
+        count, recs, end = parse_bin(data, 0, 4)
+        creados = recs
+        print(f"== CREADOS EN EL TELEFONO: {count} "
+              f"(cars_extra.bin, {len(data)} B)")
+        for i, r in enumerate(recs):
+            print(f"   idx {i:3d}  {r['name']:<32} | {r['desc']}")
+    except Exception as e:
+        print(f"== CREADOS EN EL TELEFONO: ERROR al parsear: {e}")
+else:
+    print("-- ADB: no se pudo bajar /sdcard/addcars/cars_extra.bin")
+    if err:
+        print(f"   adb dice: {err}")
+    out2, _, _ = adb(["adb", "shell", "ls", "-l", "/sdcard/addcars/"])
+    if out2:
+        print("   contenido de /sdcard/addcars/:")
+        for linea in out2.splitlines():
+            print(f"   {linea}")
+
+print()
+todos = []
+for src in fuentes:
+    extra = imprimir_fuente(src)
+    for i, r in enumerate(src['recs']):
+        if i >= 110:
+            todos.append((r['name'], src['path'], r))
+    print()
+
+# Repetidos entre fuentes
+por_nombre = {}
+for name, path, r in todos:
+    por_nombre.setdefault(name, []).append(path)
+
+print("== REPETIDOS (mismo interno en 2+ fuentes) ==")
+hay_rep = False
+for name, paths in sorted(por_nombre.items()):
+    if len(paths) > 1:
+        hay_rep = True
+        elegido = None
+        for p in paths:
+            if "beta-7.2-fix" in p:
+                elegido = p
+                break
+        print(f"   {name}: {len(paths)} fuentes")
+        for p in paths:
+            marca = "  <-- ELEGIDO (beta 7.2 fix)" if p == elegido else ""
+            print(f"      {p}{marca}")
+        if not elegido:
+            print("      (ninguna es beta 7.2 fix: falta elegir a mano)")
+if not hay_rep:
+    print("   (ninguno)")
+
+print()
+print("== LISTA FINAL (union, sin repetidos) ==")
+
+
+def mejor_fuente(nueva, actual):
+    """True si la fuente nueva es mejor que la actual: manda beta 7.2
+    fix, y dentro de ella el dec antes que el APK."""
+    if "beta-7.2-fix" in nueva and "beta-7.2-fix" not in actual:
+        return True
+    if "beta-7.2-fix" in nueva and "beta-7.2-fix" in actual:
+        return actual.endswith(".apk") and not nueva.endswith(".apk")
+    return False
+
+
+final = {}
+for name, path, r in todos:
+    if name not in final:
+        final[name] = (path, r)
+    elif mejor_fuente(path, final[name][0]):
+        final[name] = (path, r)
+for k, (name, (path, r)) in enumerate(sorted(final.items()), 1):
+    print(f"   {k:2d}. {r['name']:<32} | {r['desc']:<32} | "
+          f"logo {r['logo']:<16} | de: {path}")
+print(f"   TOTAL: {len(final)} autos unicos")
+if creados:
+    choque = [n for n in final
+              if n in [c['name'] for c in creados]]
+    if choque:
+        print(f"   OJO: estos ya estan como creados en el telefono: "
+              f"{', '.join(choque)}")
+print()
+print("LISTO. Con esta salida confirmamos la lista exacta y de donde "
+      "sale cada uno, y luego se arma el push.")

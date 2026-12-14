@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Fija el nitro de un auto CREADO por nombre en /sdcard/addcars/cars_extra.bin.
+Uso: python3 fijar_nitro_creado.txt "Boxer_Ruta_8:-50:155"
+     (varios a la vez: "Nombre1:x:y" "Nombre2:x:y")
+Baja el cars_extra actual, lo modifica y lo vuelve a subir.
+Hace respaldo cars_extra.bin.antes_nitro en trabajo/.
+"""
+import struct, subprocess, sys, os, shutil
+
+def u16(b, o): return struct.unpack_from(">H", b, o)[0]
+def utf(b, o):
+    n = u16(b, o); o += 2
+    s = b[o:o+n].decode("utf-16-le", "replace"); o += n
+    return s, o
+def i32(b, o): return struct.unpack_from("<i", b, o)[0]
+
+# Pares nombre:x:y
+cambios = {}
+for a in sys.argv[1:]:
+    try:
+        nom, x, y = a.rsplit(":", 2)
+        cambios[nom.lower()] = (int(x), int(y))
+    except ValueError:
+        raise SystemExit(f"argumento mal formado: {a} (usa Nombre:x:y)")
+
+local = "cars_extra.bin"
+try:
+    r = subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", local],
+                       capture_output=True, text=True)
+    print((r.stdout.strip() or r.stderr.strip()))
+except FileNotFoundError:
+    print("(adb no disponible, usando copia local)")
+if not os.path.exists(local):
+    raise SystemExit("no se pudo bajar /sdcard/addcars/cars_extra.bin")
+
+bak = local + ".antes_nitro"
+if not os.path.exists(bak):
+    shutil.copyfile(local, bak)
+    print(f"respaldo -> {bak}")
+else:
+    print(f"respaldo ya existe: {bak}")
+
+d = bytearray(open(local, "rb").read())
+n = struct.unpack_from("<i", d, 0)[0]
+o = 4
+hechos = 0
+for idx in range(n):
+    start = o
+    name, o = utf(d, o)
+    desc, o = utf(d, o)
+    o += 40
+    ng = i32(d, o); o += 4 + ng*4
+    m = i32(d, o); o += 4 + m*8
+    o += 48
+    o += 63
+    logo, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    nx, ny = struct.unpack_from("<ii", d, o)
+    if name.lower() in cambios:
+        tx, ty = cambios[name.lower()]
+        struct.pack_into("<ii", d, o, tx, ty)
+        print(f"idx {idx}: {name} nitro ({nx}, {ny}) -> ({tx}, {ty})")
+        hechos += 1
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8
+    o += 28
+    o += 1
+    o += 4
+if hechos == 0:
+    print("ningun nombre coincidio, no se cambio nada.")
+    raise SystemExit(1)
+open(local, "wb").write(d)
+print(f"guardado {local} ({len(d)} B), {hechos} auto(s) modificado(s).")
+try:
+    r = subprocess.run(["adb", "push", local, "/sdcard/addcars/cars_extra.bin"],
+                       capture_output=True, text=True)
+    print((r.stdout.strip() or r.stderr.strip()))
+except FileNotFoundError:
+    print("(adb no disponible: sube el archivo a mano)")
+print("listo. Prueba en el juego (no hace falta reconstruir el APK).")

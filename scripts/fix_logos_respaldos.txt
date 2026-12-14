@@ -1,0 +1,51 @@
+#!/bin/bash
+# Fix logos Pronello/Puma en los respaldos beta 0.6, 6.1 y 6.2.
+# Para cada respaldo: mete los logos ajustados en su dec_totalfix,
+# reconstruye su APK con construir-totalfix.txt (misma firma) y
+# actualiza su cambios.txt. Asi la linea de respaldos no queda
+# con el hueco que rompia la lista de marcas.
+# Uso (desde la carpeta del proyecto):
+#   bash trabajo/fix_logos_respaldos.txt
+set -e
+cd "$(dirname "$0")/.."
+
+# 0) Verificar que trabajo/Pronello.png y Puma.png sean los AJUSTADOS
+# (140x26 y 68x100), no los provisionales de 240x120.
+python3 -c "from PIL import Image; a=Image.open('trabajo/Pronello.png').size; b=Image.open('trabajo/Puma.png').size; assert a==(140,26), ('Pronello mal: '+str(a)); assert b==(68,100), ('Puma mal: '+str(b)); print('logos ajustados OK:', a, b)"
+
+# Guardar el dec_totalfix actual (beta 7.1 fix) y restaurarlo siempre.
+if [ -e dec_totalfix.ahora ]; then rm -rf dec_totalfix.ahora; fi
+mv dec_totalfix dec_totalfix.ahora
+trap 'rm -rf dec_totalfix; mv dec_totalfix.ahora dec_totalfix; echo "dec_totalfix actual restaurado"' EXIT
+
+for B in 0.6 6.1 6.2; do
+  R="respaldo/beta-$B"
+  echo "== beta $B ($R) =="
+  # 1) logos ajustados en el dec_totalfix del respaldo
+  mkdir -p "$R/dec_totalfix/assets/graphics/logos"
+  cp trabajo/Pronello.png trabajo/Puma.png "$R/dec_totalfix/assets/graphics/logos/"
+  echo "logos copiados a $R/dec_totalfix/assets/graphics/logos/"
+  # 2) construir el APK desde ese dec_totalfix
+  rm -rf dec_totalfix
+  cp -r "$R/dec_totalfix" dec_totalfix
+  bash trabajo/construir-totalfix.txt
+  # 3) reemplazar el APK del respaldo (conserva su nombre; si no hay, crea uno)
+  OLDAPK=$(ls "$R"/*.apk 2>/dev/null | head -n 1 || true)
+  if [ -n "$OLDAPK" ]; then
+    cp Drag_racing_totalfix.apk "$OLDAPK"
+    echo "APK actualizado: $OLDAPK ($(stat -c%s "$OLDAPK") B)"
+  else
+    cp Drag_racing_totalfix.apk "$R/Drag Racing Extended beta $B fix.apk"
+    echo "APK creado: $R/Drag Racing Extended beta $B fix.apk"
+  fi
+  # 4) nota en cambios.txt
+  cat >> "$R/cambios.txt" <<EOF
+
+FIX LOGOS (4 dic 2026, beta 7.1 fix): se hornearon los logos de
+Pronello (140x26) y Puma (68x100) dentro del APK, igual que en la
+beta 7.1 fix. Antes faltaban y la lista de marcas se rompia si se
+borraba /sdcard/addlogo/.
+EOF
+  echo "cambios.txt actualizado"
+done
+echo "FIX LOGOS EN beta 0.6, 6.1 y 6.2 LISTO"

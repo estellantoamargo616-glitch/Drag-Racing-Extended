@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PARCHE BOTONES CORRER / MI GARAGE (4 dic, idea de Melissa).
+Problema: los ORIGINALES salen diferentes solo al darle a CORRER desde
+el concesionario (desde el garage salen bien: Clio->Bugatti,
+Skyline->Ford RS200, etc.). Solucion: en el concesionario, para
+ORIGINALES, el boton CORRER deja de correr y pasa a decir MI GARAGE:
+hace lo que hoy hace el boton de la esquina (ir al garage, con el
+auto ya seleccionado), y ahi si se le da CORRER y sale bien.
+  1. CarLotView$4.click() (boton CORRER): si el auto NO es generado,
+     en vez de abrir la seleccion de modo, deja puesto el indice
+     (DealerGears.setSelectedIdx con car.getType(), que es lo que
+     ya hacia) y cambia a MyGarageView con setNewView(..., false),
+     igual que hace CarLotView$1.click() para el boton de la esquina.
+     El garage lee SELECTED_CAR_IDX al abrir, asi que abre con ese
+     mismo auto. Los GENERADOS siguen igual que antes (getCarType
+     + setHeroCar + ModeSelectionView).
+  2. DealerGears.updateTestButton (Java, aparte): el texto del boton
+     pasa a "CORRER" en generados y "MI GARAGE" en originales.
+     Ese cambio va en DealerGears.java, NO en este script.
+  3. CarLotView.smali init: se oculta mToGarageButton (el boton MI
+     GARAGE de la esquina en el concesionario) con hide() justo
+     despues de crearlo y ponerle su XY (85, 90). Es redundante ahora
+     que el CORRER hace ese trabajo, y en generados no tiene sentido.
+     En el garage el boton AGENCIA NO se toca (vive en MyGarageView).
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_botones_correr_garage.txt
+Luego: python3 trabajo/instalar_dealergears.txt
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, shutil, sys
+
+BASE = "dec_totalfix/smali_classes2/com/creativemobile/engine/view"
+F4 = os.path.join(BASE, "CarLotView$4.smali")
+F = os.path.join(BASE, "CarLotView.smali")
+MARK = "PARCHE BOTONES"
+
+def backup(path, suffix):
+    b = path + suffix
+    if not os.path.exists(b):
+        shutil.copy2(path, b)
+        print("Respaldo creado:", b)
+    else:
+        print("Respaldo ya existe, se conserva:", b)
+
+def replace_once(text, old, new, name):
+    n = text.count(old)
+    if n == 0:
+        print("ERROR: ancla no encontrada:", name)
+        sys.exit(1)
+    if n > 1:
+        print("ERROR: ancla aparece %d veces, debe ser 1:" % n, name)
+        sys.exit(1)
+    return text.replace(old, new)
+
+# ---------- 1. CarLotView$4.click(): originales -> garage ----------
+s4 = open(F4).read()
+if MARK in s4:
+    print("PARCHE BOTONES ya aplicado en CarLotView$4, se omite.")
+else:
+    backup(F4, ".antes_botones_garage")
+    # El click() necesita v3 y v4 libres para el cambio al garage.
+    import re
+    m = re.search(r"\.method public click\(\)V\s*\n\s*\.locals (\d+)", s4)
+    if not m or int(m.group(1)) < 5:
+        print("ERROR: click() de $4 no tiene .locals >= 5 (no caben v3/v4)")
+        sys.exit(1)
+    print("click() $4 .locals =", m.group(1))
+    old_orig = """    :orig_type
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getType()I
+
+    move-result v2
+
+    :have_type
+    invoke-static {v2}, Lcom/mod/DealerGears;->setSelectedIdx(I)V
+"""
+    new_orig = """    :orig_type
+    # PARCHE BOTONES: original -> al garage, no a correr desde aqui.
+    # El indice ya queda puesto con setSelectedIdx y el garage lee
+    # SELECTED_CAR_IDX al abrir, asi que abre con este mismo auto.
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getType()I
+
+    move-result v2
+
+    invoke-static {v2}, Lcom/mod/DealerGears;->setSelectedIdx(I)V
+
+    iget-object v3, p0, Lcom/creativemobile/engine/view/CarLotView$4;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v3}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v3
+
+    new-instance v4, Lcom/creativemobile/engine/view/garage/MyGarageView;
+
+    invoke-direct {v4}, Lcom/creativemobile/engine/view/garage/MyGarageView;-><init>()V
+
+    const/4 v0, 0x0
+
+    invoke-interface {v3, v4, v0}, Lcom/creativemobile/engine/ViewListener;->setNewView(Lcom/creativemobile/engine/view/GeneralView;Z)V
+
+    goto :done
+
+    :have_type
+    invoke-static {v2}, Lcom/mod/DealerGears;->setSelectedIdx(I)V
+"""
+    s4 = replace_once(s4, old_orig, new_orig, "rama :orig_type -> garage")
+    open(F4, "w").write(s4)
+    print("Parche aplicado en CarLotView$4 (originales -> garage).")
+
+# ---------- 2. CarLotView.smali init: ocultar mToGarageButton ----------
+s = open(F).read()
+if MARK in s:
+    print("PARCHE BOTONES ya aplicado en CarLotView, se omite.")
+else:
+    backup(F, ".antes_botones_garage")
+    old_hide = """    iget-object v1, v0, Lcom/creativemobile/engine/view/CarLotView;->mToGarageButton:Lcom/creativemobile/engine/view/component/ButtonMain;
+
+    const/high16 v2, 0x42aa0000    # 85.0f
+
+    const/high16 v3, 0x42b40000    # 90.0f
+
+    invoke-virtual {v1, v2, v3}, Lcom/creativemobile/engine/view/component/ButtonMain;->setXY(FF)V
+"""
+    new_hide = """    iget-object v1, v0, Lcom/creativemobile/engine/view/CarLotView;->mToGarageButton:Lcom/creativemobile/engine/view/component/ButtonMain;
+
+    const/high16 v2, 0x42aa0000    # 85.0f
+
+    const/high16 v3, 0x42b40000    # 90.0f
+
+    invoke-virtual {v1, v2, v3}, Lcom/creativemobile/engine/view/component/ButtonMain;->setXY(FF)V
+
+    # PARCHE BOTONES: quitar el boton MI GARAGE de la esquina en el
+    # concesionario (ahora el CORRER hace ese trabajo en originales).
+    iget-object v1, v0, Lcom/creativemobile/engine/view/CarLotView;->mToGarageButton:Lcom/creativemobile/engine/view/component/ButtonMain;
+
+    invoke-virtual {v1}, Lcom/creativemobile/engine/view/component/ButtonMain;->hide()V
+"""
+    s = replace_once(s, old_hide, new_hide, "ocultar mToGarageButton en init")
+    open(F, "w").write(s)
+    print("Parche aplicado en CarLotView (esquina MI GARAGE oculta).")
+
+print("Listo. Verifica con: grep -c 'PARCHE BOTONES' dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView\\$4.smali dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView.smali")
+print("Recuerda: el texto CORRER/MI GARAGE va en DealerGears.java (updateTestButton), corre instalar_dealergears.txt despues.")

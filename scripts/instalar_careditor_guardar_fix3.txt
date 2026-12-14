@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+# instalar_careditor_guardar_fix3.txt
+#
+# FIX3 del GUARDAR del editor: REMUESTREO LANCZOS-3 en vez del
+# bilineal de Canvas.drawBitmap. El auto ya no sale borroso al
+# cambiarle el tamano en el editor (mas grande o mas chico).
+#
+# Problema (8 dic 08:35, Melissa): al cambiar el tamano de un auto
+# en el editor, el PNG guardado queda algo borroso, mas grande o
+# mas chico. Causa: el GUARDAR remuestreaba el _Detail.png con
+# filtro bilineal (Canvas.drawBitmap con Paint.setFilterBitmap) y
+# el juego vuelve a escalar el sprite al dibujarlo (doble
+# remuestreo). El bilineal suaviza por diseno: promedia vecinos y
+# mata el detalle fino.
+#
+# Evaluacion de vias (8 dic, con medidas, no a ojo):
+#  (A) Unsharp mask tras el bilineal: barato pero cosmetico; no
+#      recupera el detalle promediado y puede crear halos.
+#      Descartado como fix principal.
+#  (B) Lanczos-3 en Java puro: GANA. Remuestreador de referencia
+#      (PIL, ImageMagick). Al achicar ensancha el kernel 1/s
+#      (antialiasing correcto); al agrandar interpola mucho mas
+#      nitido que el bilineal, con ringing leve y controlado (~3%).
+#      Separable en dos pasadas, sin dependencias nativas.
+#  (C) Downscale por pasos (halving) + bilineal: solo ayuda al
+#      achicar, nada al agrandar; mejora modesta. Descartado
+#      como fix unico.
+#  (D) No hornear la escala en los pixeles (que el juego escale
+#      una sola vez con pixelitos): NO viable. Al ACHICAR no
+#      sirve (el juego mide el bbox del contenido, no un bbox
+#      chico); al AGRANDAR el bbox no puede ser mas chico que el
+#      cuerpo (margen de unos pocos px, no x3.0); y cuerpo y fx
+#      (ruedas/nitro) deben transformarse juntos con la misma s+t
+#      o las ruedas se despegan de los arcos. Descartado.
+#
+# Numeros (VM, imagenes reales MXB 400x162 y Tsuru 325x162;
+# energia de alta frecuencia Laplaciano^2, Lanczos/bilineal):
+#  s=0.86 -> x1.3 (alfa) / x1.3-1.5 (luma): GANA Lanczos.
+#  s=1.5  -> x1.4 / x1.2-1.4: GANA Lanczos.
+#  s=2.0  -> x1.4 / x1.1-1.2: GANA Lanczos.
+#  s=0.5  -> x0.6-0.8: Lanczos da MENOS energia, pero es
+#  antialiasing correcto, no detalle perdido: el detalle real
+#  dentro de la banda se conserva igual (lineas 1px/5px a s=0.5:
+#  contraste 128 vs 127, empate) y el HF extra del bilineal es
+#  aliasing/fuera de banda. Validado contra PIL: el Java Lanczos
+#  coincide con PIL LANCZOS a MAD <2 por canal (y el Java
+#  bilineal con PIL BILINEAR), asi que el kernel, la fase y la
+#  pasada vertical son correctos.
+#  Tiempo (VM, JVM), peor caso s=3.0 (400x162 -> 1216x502):
+#  Lanczos 32 ms vs bilineal 27 ms. Muy dentro del presupuesto
+#  de un par de segundos por GUARDAR.
+#
+# Cambios (solo CarEditor.java; la vista NO cambia):
+#  1. Tres metodos nuevos antes de guardar(): remuestrearLanczos
+#     (Bitmap, s, ftx, fty, nW, nH), lanczosK (kernel a=3) y
+#     lanczosResample (nucleo puro, sin Android). Separable dos
+#     pasadas (horizontal a float[] tmp A,R,G,B; vertical con
+#     clamp a [0,255]); trabaja sobre ARGB premultiplicado (lo
+#     que devuelve getPixels); convencion de centros de pixel
+#     igual que Skia/Canvas: u=(x+0.5-ftx)/s-0.5; al achicar
+#     f=min(1,s), radio 3/f; pesos normalizados por la suma
+#     TOTAL; bordes sujetos (el pixel del borde se repite, como
+#     Skia). Maneja escala arbitraria s (0.2-3.0), traslacion
+#     fraccionaria (ftx, fty), lienzo destino mayor que el
+#     origen, y fondo transparente.
+#  2. El bloque del transform en guardar() pasa de
+#     Bitmap.createBitmap + Canvas + Paint (setFilterBitmap) +
+#     Matrix + cv.drawBitmap(src, m, pt) a una sola linea:
+#     Bitmap out = remuestrearLanczos(src, s, ftx, fty, nW, nH);
+#     La llamada reSellarBorde(src, out, ...) queda INTACTA e
+#     inmediatamente despues, como antes: el sellado sigue en
+#     alfa 255 y ningun remuestreador lo puede desvanecer. No se
+#     toca nada mas del GUARDAR: misma validacion, mismo
+#     transform del fx, mismo encode/check del PNG. (Los imports
+#     de Canvas/Paint/Matrix quedan sin uso; inofensivo.)
+#
+# Base esperada: fix2 (reSellarBorde, tieneContenido, sin
+# tolValidacion) en trabajo/CarEditor.java y Fase 6 en
+# trabajo/CarEditorView.java. Idempotente: si ya esta aplicado,
+# lo dice y no hace nada. Si el .smali instalado no trae el
+# cambio (el Java ya estaba parcheado pero la instalacion
+# fallo), se recompila e instala. Respaldos
+# .antes_guardar_fix3 (no se sobrescriben). Aborto limpio si las
+# anclas no cuadran (no se cambia nada).
+#
+# Uso: desde la raiz del proyecto:
+#   python3 trabajo/instalar_careditor_guardar_fix3.txt
+# Despues: bash trabajo/construir-totalfix.txt
+#          adb install -r Drag_racing_totalfix.apk
+#
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_guardar_fix3"
+BAK = ".antes_guardar_fix3"
+
+# Base esperada: Fase 6 (flama real, AVAIL 0.50, LINEA_Y 368/480,
+# lista, AdapterBlanco, RUEDA F + RUEDAS).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.50f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 13 clases (Fase 6): CarEditor, $1-$9, $Datos, $AdapterBlanco,
+# CarEditorView. (javac puede anadir CarEditor$$ExternalSynthetic-
+# Backport0, sintetico: se instala tambien si aparece, no se exige.)
+ESPERADAS_13 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali", "CarEditor$8.smali",
+    "CarEditor$9.smali",
+    "CarEditor$Datos.smali", "CarEditor$AdapterBlanco.smali",
+    "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  (aviso: comentario %s no aparece, se salta)" % que)
+        return texto, False
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    if nuevo in texto:
+        if obligatorio:
+            fail("ancla %s: el bloque nuevo ya esta (parche a "
+                 "medias?)" % que)
+        print("  (aviso: comentario %s ya esta, se salta)" % que)
+        return texto, False
+    return texto.replace(viejo, nuevo, 1), True
+
+
+# Pares (viejo, nuevo, que, obligatorio) del editor. Los bloques se
+# generaron desde el Java verificado (CarEditor_guardar_fix.java).
+# Pares (viejo, nuevo, que, obligatorio) del editor. Los bloques se
+# generaron desde los Java verificados (CarEditor_guardar_fix2.java
+# y CarEditor_guardar_fix3.java): aplicar estos dos pares a fix2
+# da EXACTAMENTE fix3, byte a byte (validado en la VM).
+PARES_EDITOR3 = [
+
+    ("""    // GUARDAR (Fase 4 + SIN LIMITE DE LIENZO 7 dic): aplica la
+    // transformacion viva (editS, editTx, editTy) al _Detail.png
+    // y al fx del registro, EN SITIO (misma longitud, patron
+    // saveToRecord). Devuelve true si se guardo. NUNCA en
+    // silencio: cada salida tiene toast. NO toca
+    // dealer_gears.txt ni el guardado del jugador. Misma
+    // transformacion para TODO (Fase 0): p' = p*s + t. Si el bbox
+    // transformado no cabe en el lienzo, el LIENZO CRECE (por
+    // eje) para que quepa; el lienzo nunca se achica.
+""", """    // REMUESTREO LANCZOS-3 (fix3, 8 dic): reemplaza el bilineal
+    // de Canvas.drawBitmap en el GUARDAR. El bilineal suaviza por
+    // diseno (promedia vecinos) y el juego vuelve a escalar el
+    // sprite al dibujarlo: doble remuestreo = auto borroso al
+    // agrandar y al achicar. Lanczos-3 (sinc ventaneado, a=3) es
+    // el remuestreador de referencia (PIL, ImageMagick): al
+    // achicar ensancha el kernel 1/s (antialiasing correcto, no
+    // promedia a ciegas) y al agrandar interpola mucho mas
+    // nitido que el bilineal, con un ringing leve y controlado.
+    // Java puro, sin dependencias nativas, separable en dos
+    // pasadas (horizontal + vertical). Con los tamanos del juego
+    // (lienzo hasta ~1160 px) tarda decimas de segundo.
+    // Trabaja sobre ARGB premultiplicado (lo que devuelve
+    // getPixels): remuestrear en premultiplicado es lo correcto
+    // para componer (el transparente tiene color 0 y no
+    // contamina), y el clamp final a [0,255] absorbe el sobretiro
+    // de los lobulos negativos del kernel. Los bordes se sujetan
+    // (el pixel del borde se repite, como Skia), asi no hay
+    // franjas oscuras ni halos en los extremos.
+    // Convencion de centros de pixel (igual que Skia/Canvas): el
+    // centro del pixel destino (dx,dy) cae en la fuente en
+    // u = (dx+0.5-ftx)/s - 0.5, v = (dy+0.5-fty)/s - 0.5.
+    // reSellarBorde sigue corriendo DESPUES, como antes.
+    static Bitmap remuestrearLanczos(Bitmap src, float s,
+                                     float ftx, float fty,
+                                     int nW, int nH) {
+        int sw = src.getWidth(), sh = src.getHeight();
+        int[] srcPx = new int[sw * sh];
+        src.getPixels(srcPx, 0, sw, 0, 0, sw, sh);
+        int[] outPx = lanczosResample(srcPx, sw, sh, s, ftx, fty,
+                nW, nH);
+        Bitmap out = Bitmap.createBitmap(nW, nH,
+                Bitmap.Config.ARGB_8888);
+        out.setPixels(outPx, 0, nW, 0, 0, nW, nH);
+        return out;
+    }
+
+    // Kernel Lanczos a=3: L(x) = sinc(x)*sinc(x/3) si |x|<3.
+    static float lanczosK(float x) {
+        if (x == 0f) return 1f;
+        float ax = x < 0f ? -x : x;
+        if (ax >= 3f) return 0f;
+        float px = (float) Math.PI * x;
+        float px3 = px / 3f;
+        return (float) (Math.sin(px) / px * Math.sin(px3) / px3);
+    }
+
+    // Nucleo puro del remuestreo (int[] -> int[], sin Android):
+    // asi se prueba fuera del telefono con la misma matematica
+    // que corre en el juego. f = min(1,s): al achicar (s<1) el
+    // kernel se ensancha 1/s; al agrandar (s>=1) f=1. Los pesos
+    // de cada columna/fila destino se precalculan una vez (el
+    // sinc es caro) y se normalizan por la suma TOTAL (sin
+    // recortar en los bordes: fuera se sujeta al pixel del
+    // borde). Dos pasadas separables: horizontal a tmp float
+    // (A,R,G,B) y vertical con clamp a [0,255].
+    static int[] lanczosResample(int[] srcPx, int sw, int sh,
+                                 float s, float ftx, float fty,
+                                 int nW, int nH) {
+        float f = s < 1f ? s : 1f;
+        float radio = 3f / f;
+        int ancho = 2 * ((int) Math.ceil(radio)) + 1;
+        // --- pesos horizontales (una vez por columna destino) ---
+        int[] hStart = new int[nW];
+        int[] hCnt = new int[nW];
+        float[] hW = new float[nW * ancho];
+        for (int x = 0; x < nW; x++) {
+            float u = (x + 0.5f - ftx) / s - 0.5f;
+            int i0 = (int) Math.ceil(u - radio);
+            int i1 = (int) Math.floor(u + radio);
+            float suma = 0f;
+            int k = 0;
+            for (int i = i0; i <= i1; i++) {
+                float w = lanczosK((u - i) * f);
+                hW[x * ancho + k] = w;
+                suma += w;
+                k++;
+            }
+            hStart[x] = i0;
+            hCnt[x] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    hW[x * ancho + j] /= suma;
+                }
+            }
+        }
+        // --- pesos verticales (una vez por fila destino) ---
+        int[] vStart = new int[nH];
+        int[] vCnt = new int[nH];
+        float[] vW = new float[nH * ancho];
+        for (int y = 0; y < nH; y++) {
+            float v = (y + 0.5f - fty) / s - 0.5f;
+            int j0 = (int) Math.ceil(v - radio);
+            int j1 = (int) Math.floor(v + radio);
+            float suma = 0f;
+            int k = 0;
+            for (int j = j0; j <= j1; j++) {
+                float w = lanczosK((v - j) * f);
+                vW[y * ancho + k] = w;
+                suma += w;
+                k++;
+            }
+            vStart[y] = j0;
+            vCnt[y] = k;
+            if (suma != 0f) {
+                for (int j = 0; j < k; j++) {
+                    vW[y * ancho + j] /= suma;
+                }
+            }
+        }
+        // --- pasada horizontal: tmp[y*nW + x] en float A,R,G,B ---
+        float[] tmp = new float[nW * sh * 4];
+        for (int y = 0; y < sh; y++) {
+            int fila = y * sw;
+            int tFila = y * nW * 4;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                int i0 = hStart[x];
+                int base = x * ancho;
+                for (int k = 0; k < hCnt[x]; k++) {
+                    int i = i0 + k;
+                    if (i < 0) i = 0;
+                    else if (i >= sw) i = sw - 1;
+                    float w = hW[base + k];
+                    int c = srcPx[fila + i];
+                    a += w * ((c >>> 24) & 0xFF);
+                    r += w * ((c >> 16) & 0xFF);
+                    g += w * ((c >> 8) & 0xFF);
+                    b += w * (c & 0xFF);
+                }
+                int t = tFila + x * 4;
+                tmp[t] = a; tmp[t + 1] = r;
+                tmp[t + 2] = g; tmp[t + 3] = b;
+            }
+        }
+        // --- pasada vertical + clamp a [0,255] ---
+        int[] outPx = new int[nW * nH];
+        for (int y = 0; y < nH; y++) {
+            int j0 = vStart[y];
+            int base = y * ancho;
+            for (int x = 0; x < nW; x++) {
+                float a = 0f, r = 0f, g = 0f, b = 0f;
+                for (int k = 0; k < vCnt[y]; k++) {
+                    int j = j0 + k;
+                    if (j < 0) j = 0;
+                    else if (j >= sh) j = sh - 1;
+                    float w = vW[base + k];
+                    int t = (j * nW + x) * 4;
+                    a += w * tmp[t];
+                    r += w * tmp[t + 1];
+                    g += w * tmp[t + 2];
+                    b += w * tmp[t + 3];
+                }
+                int ia = a < 0f ? 0 : (a > 255f ? 255
+                        : Math.round(a));
+                int ir = r < 0f ? 0 : (r > 255f ? 255
+                        : Math.round(r));
+                int ig = g < 0f ? 0 : (g > 255f ? 255
+                        : Math.round(g));
+                int ib = b < 0f ? 0 : (b > 255f ? 255
+                        : Math.round(b));
+                outPx[y * nW + x] = (ia << 24) | (ir << 16)
+                        | (ig << 8) | ib;
+            }
+        }
+        return outPx;
+    }
+
+    // GUARDAR (Fase 4 + SIN LIMITE DE LIENZO 7 dic): aplica la
+    // transformacion viva (editS, editTx, editTy) al _Detail.png
+    // y al fx del registro, EN SITIO (misma longitud, patron
+    // saveToRecord). Devuelve true si se guardo. NUNCA en
+    // silencio: cada salida tiene toast. NO toca
+    // dealer_gears.txt ni el guardado del jugador. Misma
+    // transformacion para TODO (Fase 0): p' = p*s + t. Si el bbox
+    // transformado no cabe en el lienzo, el LIENZO CRECE (por
+    // eje) para que quepa; el lienzo nunca se achica.
+""", "Q0-lanczos-metodos", True),
+
+    ("""        // PNG transformado (lienzo NUEVO nW x nH si crecio,
+        // bilineal). DESPUES del remuestreo se RE-SELLAN los
+        // pixeles del borde del bbox fuente (reSellarBorde): los
+        // pixelitos de la llave de oro (1 px) se desvanecen al
+        // remuestrear y sin ellos el bbox que el juego mide sale
+        // mas chico que el que la usuaria puso; al re-sellarlos
+        // opacos en sus posiciones transformadas el bbox guardado
+        // ES el esperado, y ningun remuestreador lo puede
+        // desvanecer (se escribe despues del remuestreo).
+        Bitmap out = Bitmap.createBitmap(nW, nH,
+                Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(out);
+        Paint pt = new Paint();
+        pt.setFilterBitmap(true);
+        pt.setAntiAlias(true);
+        Matrix m = new Matrix();
+        m.setScale(s, s);
+        m.postTranslate(ftx, fty);
+        cv.drawBitmap(src, m, pt);
+""", """        // PNG transformado (lienzo NUEVO nW x nH si crecio,
+        // LANCZOS-3, fix3): reemplaza el bilineal de
+        // Canvas.drawBitmap, que suavizaba el auto (doble
+        // remuestreo con el escalado del juego). DESPUES del
+        // remuestreo se RE-SELLAN los pixeles del borde del bbox
+        // fuente (reSellarBorde): los pixelitos de la llave de
+        // oro (1 px) se desvanecen al remuestrear y sin ellos el
+        // bbox que el juego mide sale mas chico que el que la
+        // usuaria puso; al re-sellarlos opacos en sus posiciones
+        // transformadas el bbox guardado ES el esperado, y
+        // ningun remuestreador lo puede desvanecer (se escribe
+        // despues del remuestreo).
+        Bitmap out = remuestrearLanczos(src, s, ftx, fty, nW, nH);
+""", "Q1-transform-lanczos", True),
+
+]
+
+def aplicar_editor():
+    """Aplica PARES_EDITOR3 a trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    src = read(JAVA_EDITOR)
+    if ("remuestrearLanczos" in src and "lanczosResample" in src
+            and "setFilterBitmap" not in src):
+        print("  ya esta en CarEditor.java: YA esta aplicado.")
+        return False
+    for viejo, nuevo, que, obl in PARES_EDITOR3:
+        src, _ = _reemplazar(src, viejo, nuevo, obl, que)
+    write(JAVA_EDITOR, src)
+    print("  CarEditor.java parcheado.")
+    return True
+
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas ANTES de parchear nada.
+    Si el editor ya esta aplicado, se salta (es idempotente).
+    No escribe nada."""
+    print("== Pre-vuelo (anclas) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    # La vista NO cambia en este fix, pero debe ser la de Fase 6
+    # (si no, la base no es la esperada).
+    for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                 "float sComun = 0f;", "float sFija",
+                 "moverNitroA", "modoNitro", "loadFlame",
+                 "ARRASTRE_DX", "paintFlama",
+                 "editFy", "setModoRuedaF", "setModoRuedas",
+                 "paintLlanta"):
+        if need not in src_v:
+            fail("pre-vuelo vista: no trae %s (no es Fase 6?)" % need)
+    editor_ya = ("remuestrearLanczos" in src_e
+                 and "lanczosResample" in src_e
+                 and "setFilterBitmap" not in src_e)
+    if editor_ya:
+        print("  (editor ya aplicado: se saltan las anclas)")
+        return
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "guardar(", "validarBin",
+                 "leerFx",
+                 # FASE 6 (base esperada)
+                 "offEscalas", "RUEDA F: ON", "RUEDAS: ON",
+                 "clampF", "wheel1Scale", "wheel2Scale",
+                 # Base fix2 (lo que se reemplaza)
+                 "reSellarBorde", "tieneContenido",
+                 "crecioLienzo", "MARGEN_LIENZO"):
+        if need not in src_e:
+            fail("pre-vuelo editor: no trae %s (se esperaba fix2)" % need)
+    if "tolValidacion" in src_e:
+        fail("pre-vuelo editor: todavia trae tolValidacion "
+             "(no es fix2)")
+    for viejo, nuevo, que, obl in PARES_EDITOR3:
+        n = src_e.count(viejo)
+        if n != 1:
+            fail("pre-vuelo editor %s: aparece %d veces "
+                 "(se esperaba 1)" % (que, n))
+        if nuevo in src_e:
+            fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                 "(parche a medias?)" % que)
+    print("  OK [anclas]")
+
+
+def instalar_clase():
+    """Compila SOLO CarEditor.java + CarEditorView.java (nunca
+    *.java: el wildcard falla porque otros archivos necesitan
+    stubs), pasa por d8 + baksmali, verifica las 13 clases y el
+    contenido del .smali, e instala con respaldos .antes_guardar_fix3."""
+    print("== Compilar + instalar ==")
+    # LECCION (5 dic): borrar intermedios viejos antes de
+    # recompilar, para no empaquetar clases $N obsoletas.
+    for d in ("java/out", "java/dex", "java/smali"):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put.
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados.
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan13 = ESPERADAS_13 - halladas
+    if faltan13:
+        fail("no estan las 13 clases: faltan %s"
+             % ", ".join(sorted(faltan13)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames(",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView",
+                            "AdapterBlanco",
+                            # FASE 6
+                            "offEscalas", "clampF", "wheel1Scale",
+                            "wheel2Scale", "RUEDA F", "RUEDAS",
+                            # SIN LIMITE DE LIENZO (fix1)
+                            "lienzo nuevo", "MARGEN_LIENZO",
+                            # FIX2 (base)
+                            "reSellarBorde", "reSellarPixel",
+                            "tieneContenido", "salio en blanco",
+                            "bbox teorico",
+                            # FIX3 (este fix)
+                            "remuestrearLanczos", "lanczosResample",
+                            "lanczosK"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX",
+                            "loadFlame", "ARRASTRE_DX",
+                            "graphics/nitro.png",
+                            "setModoRuedaF",
+                            "isRuedaFMovido", "getEditFy",
+                            "setModoRuedas", "isRuedasMovido",
+                            "getEditScaleR", "getEditScaleF",
+                            "paintLlanta"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+        "CarEditor$8.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDA F: ON", "setModoRuedaF"),
+        "CarEditor$9.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDAS: ON", "setModoRuedas"),
+        "CarEditor$AdapterBlanco.smali": ("getView", "setTextColor",
+                                          "ArrayAdapter"),
+    }
+    # Lo viejo NO debe estar en el .smali nuevo (fix1 y anteriores).
+    ausentes = {
+        "CarEditor.smali": ("No cabe en el lienzo",
+                            "baja la escala",
+                            "tolValidacion",
+                            "no quedo como se esperaba",
+                            # FIX3: el bilineal ya no existe en
+                            # CarEditor (la vista sigue usando
+                            # drawBitmap en CarEditorView.smali).
+                            "setFilterBitmap", "drawBitmap"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+        for no in ausentes.get(nombre, ()):
+            if no in sm:
+                fail("%s todavia trae %s (el fix no se aplico?)"
+                     % (nombre, no))
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+print("== Editor: FIX3 remuestreo Lanczos-3 (sin blur) ==")
+print("  (el auto ya no sale borroso al cambiarle el tamano;")
+print("   el re-sellado de pixelitos sigue intacto)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_editor = aplicar_editor()
+# Idempotencia REAL: no basta con que el Java este parcheado (la
+# primera corrida puede haber fallado en la verificacion del .smali
+# y no haber instalado nada). Solo se salta si el .smali YA instalado
+# en dec_totalfix trae el codigo nuevo; si no, se recompila e
+# instala aunque el Java ya este listo.
+if not cambio_editor:
+    smali_e = os.path.join(DEST, "CarEditor.smali")
+    editor_ok = False
+    if os.path.exists(smali_e):
+        txt_e = read(smali_e)
+        editor_ok = ("remuestrearLanczos" in txt_e
+                     and "lanczosResample" in txt_e
+                     and "reSellarBorde" in txt_e
+                     and "tieneContenido" in txt_e
+                     and "setFilterBitmap" not in txt_e
+                     and "drawBitmap" not in txt_e
+                     and "tolValidacion" not in txt_e
+                     and "no quedo como se esperaba" not in txt_e)
+    if editor_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("No se recompilo ni reinstalo nada.")
+        sys.exit(0)
+    print("  (Java ya parcheado, pero el .smali instalado no trae "
+          "el cambio: se recompila e instala)")
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)

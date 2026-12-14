@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# buscar_solana_lotus.txt - busca los Solana y el Lotus Formula Junior
+# en todos los bins del proyecto y en el telefono.
+# Revisa:
+#   - todos los cars.bin y cars_extra.bin del proyecto (respaldo/*,
+#     trabajo/, dec_totalfix/, dec_canonico/): registros cuyo nombre
+#     o descripcion contenga solana, lotus, junior, formula o midget.
+#   - PNG con esos nombres en el proyecto (graphics/cars/, trabajo/).
+#   - el telefono: /sdcard/addcars/ (general, assets/, fotos/) y
+#     /sdcard/addlogo/ (logos de Solana / Lotus).
+# Solo lee y lista; no toca nada.
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/buscar_solana_lotus.txt
+import os
+import struct
+import subprocess
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PALABRAS = ("solana", "lotus", "junior", "formula", "midget")
+
+
+def coincide(texto):
+    t = texto.lower()
+    return any(p in t for p in PALABRAS)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    ints = struct.unpack_from('<10i', d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 20
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return {"name": name, "desc": desc, "precio": ints[0],
+            "logo": logo}, o
+
+
+def parse_bin(path):
+    d = open(path, 'rb').read()
+    es_extra = os.path.basename(path).startswith("cars_extra")
+    off_count, off_rec = (0, 4) if es_extra else (8, 12)
+    count = struct.unpack_from('<I', d, off_count)[0]
+    recs = []
+    o = off_rec
+    try:
+        for _ in range(count):
+            r, o = parse_record(d, o)
+            recs.append(r)
+    except Exception:
+        return None, None
+    return count, recs
+
+
+def adb(*args):
+    p = subprocess.run(["adb"] + list(args), capture_output=True,
+                       text=True, timeout=180)
+    return p.stdout.strip(), p.stderr.strip(), p.returncode
+
+
+print("== Buscar Solana y Lotus Formula Junior ==")
+print()
+print("-- Registros en los bins del proyecto --")
+hallados = 0
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    # no meterse en respaldos de imagenes ni en .git
+    dirnames[:] = [x for x in dirnames if x not in (".git",)]
+    for f in sorted(filenames):
+        if f not in ("cars.bin", "cars_extra.bin"):
+            continue
+        path = os.path.join(dirpath, f)
+        count, recs = parse_bin(path)
+        if count is None:
+            continue
+        for i, r in enumerate(recs):
+            if coincide(r["name"]) or coincide(r["desc"]):
+                hallados += 1
+                rel = os.path.relpath(path, ROOT)
+                print(f"  {rel} idx {i}: {r['name']} | "
+                      f"{r['desc']} | precio={r['precio']} | "
+                      f"logo={r['logo']}")
+if hallados == 0:
+    print("  (ningun registro con Solana/Lotus/Junior/Formula/Midget)")
+
+print()
+print("-- PNG en el proyecto --")
+hallados_png = 0
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    dirnames[:] = [x for x in dirnames if x not in (".git",)]
+    for f in sorted(filenames):
+        if not f.lower().endswith((".png", ".jpg", ".jpeg")):
+            continue
+        if coincide(f):
+            hallados_png += 1
+            rel = os.path.relpath(os.path.join(dirpath, f), ROOT)
+            size = os.path.getsize(os.path.join(dirpath, f))
+            print(f"  {rel}  {size} B")
+if hallados_png == 0:
+    print("  (ningun PNG con esos nombres)")
+
+print()
+print("-- Telefono: /sdcard/addcars/ y /sdcard/addlogo/ --")
+out, err, rc = adb("shell", "echo", "OK")
+if rc != 0 or out != "OK":
+    print(f"  adb no responde: {err}")
+else:
+    for carpeta in ("/sdcard/addcars", "/sdcard/addcars/assets",
+                    "/sdcard/addcars/fotos", "/sdcard/addlogo"):
+        out, _, rc = adb("shell", "ls", carpeta)
+        if rc != 0:
+            print(f"  {carpeta}: no se pudo listar")
+            continue
+        for linea in out.splitlines():
+            if coincide(linea):
+                print(f"  {carpeta}/{linea}")
+    print("  (fin del listado del telefono)")
+
+print()
+print("FIN DE LA BUSQUEDA")

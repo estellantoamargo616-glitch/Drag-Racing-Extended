@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# buscar_solana_apk.txt - busca los Solana y el Lotus FJ donde podrian
+# sobrevivir: en los APK viejos del proyecto y en las fotos del
+# telefono.
+# Revisa:
+#   - todos los *.apk del proyecto: extrae assets/cars.bin y busca
+#     registros con solana, lotus, junior, formula o midget (los
+#     Solana se hornearon en el build ext10 de 136 autos del 1 dic,
+#     que se abandono el 2 dic; su APK era de 52,424,527 B).
+#   - imagenes en el proyecto con nombres mas amplios: solan, n26,
+#     monoplaza, midget, serie, fj (por si el render se llama
+#     solan26.jpg y no solana...).
+#   - el telefono: listado COMPLETO de /sdcard/addcars/fotos/ (para
+#     ver si los renders estan ahi con otro nombre) y los APK de
+#     /sdcard/Download/.
+# Solo lee y lista; no toca nada.
+# Uso (desde la carpeta del proyecto):
+#   python3 trabajo/buscar_solana_apk.txt
+import io
+import os
+import struct
+import subprocess
+import zipfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PALABRAS = ("solana", "lotus", "junior", "formula", "midget")
+PALABRAS_IMG = ("solan", "n26", "monoplaza", "midget", "serie",
+                "fj", "formula", "junior")
+
+
+def coincide(texto, palabras):
+    t = texto.lower()
+    return any(p in t for p in palabras)
+
+
+def read_utf(d, o):
+    n = struct.unpack_from('>H', d, o)[0]
+    o += 2
+    s = d[o:o + n].decode('utf-16-le', errors='replace')
+    o += n
+    return s, o
+
+
+def parse_record(d, o):
+    name, o = read_utf(d, o)
+    desc, o = read_utf(d, o)
+    ints = struct.unpack_from('<10i', d, o)
+    o += 40
+    n = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 4 * n
+    m = struct.unpack_from('<i', d, o)[0]
+    o += 4 + 8 * m
+    fO = o
+    o += 48
+    o = fO + 111
+    logo, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 20
+    _, o = read_utf(d, o)
+    _, o = read_utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return {"name": name, "desc": desc, "precio": ints[0],
+            "logo": logo}, o
+
+
+def parse_carsbin(d):
+    count = struct.unpack_from('<I', d, 8)[0]
+    recs = []
+    o = 12
+    try:
+        for _ in range(count):
+            r, o = parse_record(d, o)
+            recs.append(r)
+    except Exception:
+        return None, None
+    return count, recs
+
+
+def adb(*args):
+    p = subprocess.run(["adb"] + list(args), capture_output=True,
+                       text=True, timeout=180)
+    return p.stdout.strip(), p.stderr.strip(), p.returncode
+
+
+print("== Buscar Solana y Lotus FJ en APK y fotos ==")
+print()
+print("-- APK del proyecto (assets/cars.bin) --")
+hallados = 0
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    dirnames[:] = [x for x in dirnames if x not in (".git",)]
+    for f in sorted(filenames):
+        if not f.lower().endswith(".apk"):
+            continue
+        path = os.path.join(dirpath, f)
+        rel = os.path.relpath(path, ROOT)
+        size = os.path.getsize(path)
+        try:
+            z = zipfile.ZipFile(path)
+            d = z.read("assets/cars.bin")
+        except Exception as e:
+            print(f"  {rel}  {size} B  (sin cars.bin: {e})")
+            continue
+        count, recs = parse_carsbin(d)
+        if count is None:
+            print(f"  {rel}  {size} B  (cars.bin no se pudo leer)")
+            continue
+        matches = [(i, r) for i, r in enumerate(recs)
+                   if coincide(r["name"], PALABRAS)
+                   or coincide(r["desc"], PALABRAS)
+                   or coincide(r["logo"], PALABRAS)]
+        if matches:
+            hallados += 1
+            print(f"  {rel}  {size} B  {count} autos  "
+                  f"*** CON SOLANA/LOTUS ***")
+            for i, r in matches:
+                print(f"    idx {i}: {r['name']} | {r['desc']} | "
+                      f"precio={r['precio']} | logo={r['logo']}")
+        else:
+            print(f"  {rel}  {size} B  {count} autos")
+if hallados == 0:
+    print("  (ningun APK trae registros Solana/Lotus/Junior)")
+
+print()
+print("-- Registros en los bins del proyecto (tambien por logo) --")
+hallados_bin = 0
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    dirnames[:] = [x for x in dirnames if x not in (".git",)]
+    for f in sorted(filenames):
+        if f not in ("cars.bin", "cars_extra.bin"):
+            continue
+        path = os.path.join(dirpath, f)
+        try:
+            d = open(path, 'rb').read()
+        except Exception:
+            continue
+        es_extra = f.startswith("cars_extra")
+        off_count, off_rec = (0, 4) if es_extra else (8, 12)
+        try:
+            count = struct.unpack_from('<I', d, off_count)[0]
+        except Exception:
+            continue
+        recs = []
+        o = off_rec
+        try:
+            for _ in range(count):
+                r, o = parse_record(d, o)
+                recs.append(r)
+        except Exception:
+            continue
+        matches = [(i, r) for i, r in enumerate(recs)
+                   if coincide(r["name"], PALABRAS)
+                   or coincide(r["desc"], PALABRAS)
+                   or coincide(r["logo"], PALABRAS)]
+        if matches:
+            hallados_bin += 1
+            rel = os.path.relpath(path, ROOT)
+            print(f"  {rel}  {count} autos")
+            for i, r in matches:
+                print(f"    idx {i}: {r['name']} | {r['desc']} | "
+                      f"precio={r['precio']} | logo={r['logo']}")
+if hallados_bin == 0:
+    print("  (ningun bin trae registros Solana/Lotus/Junior)")
+
+print()
+print("-- Imagenes en el proyecto (nombres amplios) --")
+hallados_png = 0
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    dirnames[:] = [x for x in dirnames if x not in (".git",)]
+    for f in sorted(filenames):
+        if not f.lower().endswith((".png", ".jpg", ".jpeg")):
+            continue
+        if coincide(f, PALABRAS_IMG):
+            hallados_png += 1
+            rel = os.path.relpath(os.path.join(dirpath, f), ROOT)
+            size = os.path.getsize(os.path.join(dirpath, f))
+            print(f"  {rel}  {size} B")
+if hallados_png == 0:
+    print("  (ninguna imagen con esos nombres)")
+
+print()
+print("-- Telefono: /sdcard/addcars/fotos/ (listado completo) --")
+out, err, rc = adb("shell", "echo", "OK")
+if rc != 0 or out != "OK":
+    print(f"  adb no responde: {err}")
+else:
+    out, _, rc = adb("shell", "ls", "-l", "/sdcard/addcars/fotos/")
+    if rc == 0:
+        print(out if out else "  (vacia)")
+    else:
+        print("  no se pudo listar fotos/")
+    print()
+    print("-- Telefono: /sdcard/Download/ (APK) --")
+    out, _, rc = adb("shell", "ls", "-l", "/sdcard/Download/")
+    if rc == 0:
+        for linea in out.splitlines():
+            if linea.lower().endswith(".apk"):
+                print(f"  {linea}")
+    else:
+        print("  no se pudo listar Download/")
+
+print()
+print("FIN DE LA BUSQUEDA")

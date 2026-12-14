@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Saca la imagen de fondo del garage y un auto original de referencia
+para el editor post-creacion (Fase 0). NO toca el APK ni dec_totalfix,
+solo LEE y copia a trabajo/ para que Melissa confirme visualmente.
+
+Lo que busca:
+  1. El fondo del garage. Pistas verificadas en las referencias:
+       - graphics/garage/shop.jpg  (CANDIDATO PRINCIPAL: esta en la
+         carpeta del garage y el concesionario lo usaba como fondo
+         antes de que Melissa lo cambiara por su carListBg.jpg)
+       - graphics/garage/frame.png / frame_hl.png (marcos, no el fondo)
+       - graphics/car_list/carListBg.jpg (el fondo del concesionario
+         personalizado por Melissa; alternativa util para el editor)
+       - graphics/menu/mode_selection/popup_img/garage.jpg
+         (miniatura del menu, no el fondo grande)
+     Lista TODO lo que haya en assets/graphics/garage/ con tamano y
+     dimensiones, y copia el candidato principal a trabajo/.
+  2. El _Detail.png de UN auto original para ponerlo al lado del
+     creado en el editor y comparar tamanos en tiempo real.
+     Por defecto el Impreza P1 (idx 42, 4.35 m, el mas cercano al
+     Tsuru/Jetta en largo y batalla). Vive en
+     assets/graphics/cars/<nombre>_Detail.png dentro del APK.
+
+Fuentes (en orden): dec_totalfix/assets/ en la PC; si no existe,
+el APK instalado en el telefono (adb shell pm path + adb pull).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/sacar_fondo_garage.txt [indice_o_nombre]
+  python3 trabajo/sacar_fondo_garage.txt            (Impreza P1, idx 42)
+  python3 trabajo/sacar_fondo_garage.txt 7          (el auto idx 7)
+  python3 trabajo/sacar_fondo_garage.txt RX8        (por nombre)
+  python3 trabajo/sacar_fondo_garage.txt --dec DIR --out DIR
+     (--dec/--out solo para probar con otra carpeta)
+"""
+import argparse
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import zipfile
+
+# ---------------------------------------------------------------- util
+def utf(d, o):
+    n = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + n].decode("utf-16le", "replace"), a + n
+
+def rec_end(d, o):
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 40
+    ng = struct.unpack_from("<i", d, o)[0]
+    o += 4 + 4 * ng
+    nm = struct.unpack_from("<i", d, o)[0]
+    o += 4 + 8 * nm
+    o += 12 * 4 + 63
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 20
+    _, o = utf(d, o)
+    _, o = utf(d, o)
+    o += 8 + 28 + 1 + 4
+    return o
+
+def car_name_by_index(cars_bin, idx):
+    """Nombre interno del auto idx en cars.bin (conteo en offset 8,
+    registros desde offset 12). None si no se puede leer."""
+    try:
+        d = open(cars_bin, "rb").read()
+        n = struct.unpack_from("<i", d, 8)[0]
+        if idx < 0 or idx >= n:
+            return None
+        o = 12
+        for i in range(n):
+            name, _ = utf(d, o)
+            if i == idx:
+                return name
+            o = rec_end(d, o)
+    except Exception:
+        return None
+    return None
+
+def list_car_names(cars_bin):
+    try:
+        d = open(cars_bin, "rb").read()
+        n = struct.unpack_from("<i", d, 8)[0]
+        names = []
+        o = 12
+        for _ in range(n):
+            name, _ = utf(d, o)
+            names.append(name)
+            o = rec_end(d, o)
+        return names
+    except Exception:
+        return []
+
+def image_size(path):
+    """(ancho, alto) de un PNG o JPG sin depender de PIL."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(2)
+            if head == b"\xff\xd8":  # JPEG: buscar el SOF0/1/2
+                fh.seek(2)
+                while True:
+                    b = fh.read(1)
+                    if not b:
+                        return None
+                    if b != b"\xff":
+                        continue
+                    m = fh.read(1)
+                    if m in (b"\xc0", b"\xc1", b"\xc2"):
+                        fh.read(3)
+                        h, w = struct.unpack(">HH", fh.read(4))
+                        return (w, h)
+                    if m in (b"\xd8", b"\x01") or b"\xd0" <= m <= b"\xd7":
+                        continue
+                    ln = struct.unpack(">H", fh.read(2))[0]
+                    fh.seek(ln - 2, 1)
+            fh.seek(0)
+            data = fh.read(33)
+            if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+                return struct.unpack(">II", data[16:24])
+    except Exception:
+        return None
+    return None
+
+def fmt_size(path):
+    sz = image_size(path)
+    return "%dx%d" % sz if sz else "?"
+
+# ---------------------------------------------------------------- APK
+def pull_apk_from_phone(dest):
+    """Baja el APK instalado a dest. Devuelve True si lo logro."""
+    try:
+        r = subprocess.run(["adb", "shell", "pm", "path",
+                            "com.creativemobile.DragRacing"],
+                           capture_output=True, text=True)
+        line = (r.stdout or "").strip()
+        if not line.startswith("package:"):
+            print("  no se pudo hallar el APK en el telefono: %s" % line)
+            return False
+        apk = line.split("package:", 1)[1].strip()
+        r = subprocess.run(["adb", "pull", apk, dest],
+                           capture_output=True, text=True)
+        return os.path.isfile(dest) and os.path.getsize(dest) > 0
+    except FileNotFoundError:
+        print("  (adb no disponible)")
+        return False
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(
+        description="Saca el fondo del garage y un original de referencia.")
+    ap.add_argument("ref", nargs="?", default="42",
+                    help="auto original de referencia: indice (def. 42, "
+                         "Impreza P1) o nombre")
+    ap.add_argument("--dec", default="dec_totalfix",
+                    help="carpeta dec_totalfix (def. dec_totalfix)")
+    ap.add_argument("--out", default="trabajo",
+                    help="donde copiar (def. trabajo)")
+    args = ap.parse_args()
+
+    assets = os.path.join(args.dec, "assets")
+    apk_path = None
+    zf = None
+    if not os.path.isdir(assets):
+        print("no existe %s en esta PC; intento bajar el APK del telefono..."
+              % assets)
+        apk_path = os.path.join(args.out, "apk_instalado.apk")
+        os.makedirs(args.out, exist_ok=True)
+        if pull_apk_from_phone(apk_path):
+            print("APK bajado: %s" % apk_path)
+            zf = zipfile.ZipFile(apk_path)
+        else:
+            print("ERROR: ni dec_totalfix/assets/ ni el APK del telefono.")
+            print("Corre esto desde la raiz del proyecto (donde esta "
+                  "dec_totalfix/) con el telefono conectado.")
+            return 1
+
+    def asset_exists(rel):
+        if zf is not None:
+            return ("assets/" + rel) in zf.namelist()
+        return os.path.isfile(os.path.join(assets, rel))
+
+    def asset_read(rel, dest):
+        if zf is not None:
+            with zf.open("assets/" + rel) as src, open(dest, "wb") as fh:
+                shutil.copyfileobj(src, fh)
+            return True
+        src = os.path.join(assets, rel)
+        if not os.path.isfile(src):
+            return False
+        shutil.copyfile(src, dest)
+        return True
+
+    def asset_list_dir(rel):
+        """Archivos bajo assets/<rel>/ (ruta relativa + tamano)."""
+        out = []
+        if zf is not None:
+            for name in zf.namelist():
+                if name.startswith("assets/" + rel + "/"):
+                    rest = name[len("assets/" + rel + "/"):]
+                    if rest and "/" not in rest:
+                        info = zf.getinfo(name)
+                        out.append((rest, info.file_size))
+            return sorted(out)
+        d = os.path.join(assets, rel)
+        if not os.path.isdir(d):
+            return out
+        for fn in sorted(os.listdir(d)):
+            p = os.path.join(d, fn)
+            if os.path.isfile(p):
+                out.append((fn, os.path.getsize(p)))
+        return out
+
+    os.makedirs(args.out, exist_ok=True)
+
+    # ---- 1. fondo del garage
+    print("== fondo del garage ==")
+    garage_files = asset_list_dir("graphics/garage")
+    if garage_files:
+        print("archivos en assets/graphics/garage/:")
+        for fn, sz in garage_files:
+            print("  %-22s %8d B" % (fn, sz))
+    else:
+        print("(sin archivos en assets/graphics/garage/)")
+
+    candidatos = [
+        ("graphics/garage/shop.jpg",
+         "CANDIDATO PRINCIPAL: el fondo del garage (el concesionario "
+         "lo usaba antes del carListBg)"),
+        ("graphics/car_list/carListBg.jpg",
+         "fondo del concesionario personalizado por Melissa"),
+        ("graphics/menu/mode_selection/popup_img/garage.jpg",
+         "miniatura del menu (probablemente chica)"),
+    ]
+    copiado = None
+    for rel, nota in candidatos:
+        if asset_exists(rel):
+            dest = os.path.join(args.out, os.path.basename(rel))
+            asset_read(rel, dest)
+            print("  ENCONTRADO: %s  (%s, %s)"
+                  % (rel, fmt_size(dest),
+                     "%d B" % os.path.getsize(dest)))
+            print("    %s" % nota)
+            print("    copiado a: %s" % dest)
+            if copiado is None:
+                copiado = (rel, dest)
+        else:
+            print("  no esta: %s" % rel)
+    if copiado is None:
+        print("No se hallo ningun fondo por nombre.")
+        print("Revisa la lista de graphics/garage/ de arriba y dime cual es,")
+        print("o busca en assets/graphics/ otros *.jpg de fondo.")
+    else:
+        print("El fondo mas probable es: %s" % copiado[1])
+        print("Abrelo y confirma si es el fondo del garage.")
+
+    # ---- 2. auto original de referencia
+    print("\n== auto original de referencia ==")
+    ref = args.ref
+    nombre = None
+    if ref.isdigit():
+        idx = int(ref)
+        cars_bin = os.path.join(assets, "cars.bin")
+        if zf is not None:
+            tmp = os.path.join(args.out, "cars_bin_ref.bin")
+            try:
+                with zf.open("assets/cars.bin") as src, open(tmp, "wb") as fh:
+                    shutil.copyfileobj(src, fh)
+                cars_bin = tmp
+            except KeyError:
+                cars_bin = None
+        if cars_bin and os.path.isfile(cars_bin):
+            nombre = car_name_by_index(cars_bin, idx)
+        if nombre is None:
+            print("indice %d fuera de rango o cars.bin no legible" % idx)
+            return 1
+        print("indice %d -> %s" % (idx, nombre))
+    else:
+        nombre = ref
+        cars_bin = os.path.join(assets, "cars.bin")
+        if os.path.isfile(cars_bin):
+            names = list_car_names(cars_bin)
+            exact = [n for n in names if n.lower() == ref.lower()]
+            sub = [n for n in names if ref.lower() in n.lower()]
+            if exact:
+                nombre = exact[0]
+            elif len(sub) == 1:
+                nombre = sub[0]
+            elif len(sub) > 1:
+                print("varios coinciden con %r: %s" % (ref, ", ".join(sub)))
+                return 1
+            else:
+                print("ningun original coincide con %r" % ref)
+                return 1
+        print("nombre: %s" % nombre)
+
+    rel = "graphics/cars/%s_Detail.png" % nombre
+    dest = os.path.join(args.out, "%s_Detail_ref.png" % nombre)
+    if asset_exists(rel):
+        asset_read(rel, dest)
+        print("ENCONTRADO: %s (%s, %d B)" % (rel, fmt_size(dest),
+                                             os.path.getsize(dest)))
+        print("copiado a: %s" % dest)
+        print("Usalo al lado del creado en el editor para comparar tamanos.")
+    else:
+        print("NO esta: %s" % rel)
+        print("Busca el _Detail.png de %s en assets/graphics/cars/ "
+              "(puede tener otro nombre)." % nombre)
+        return 1
+
+    print("\nLISTO.")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

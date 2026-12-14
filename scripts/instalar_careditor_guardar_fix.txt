@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+# instalar_careditor_guardar_fix.txt
+#
+# SIN LIMITE DE LIENZO + validacion gruesa del GUARDAR del editor.
+#
+# Problema (7 dic 03:30, Melissa, con captura): al achicar el Tsuru a
+# x0.91 (bbox 384x126, lienzo 400x162) el GUARDAR rechazo con "El PNG
+# transformado no quedo como se esperaba: no se guardo nada". La
+# validacion exigia que el bbox medido del PNG transformado coincidiera
+# con el esperado dentro de +-2 px, pero el remuestreo bilineal mueve
+# el bbox medido unos px en ambas direcciones (al achicar se desvanecen
+# los bordes, al agrandar se expanden). Reproducido en la VM con PIL y
+# OpenCV: el agrande x1.41 ya falla +-2 (hasta +-2.31 px) y el achique
+# x0.91 queda a 0.5 px del limite; en el juego (Skia) el achique lo
+# supero. O sea +-2 px es marginal en ambas direcciones.
+#
+# Decision de Melissa (7 dic): SIN LIMITE DE LIENZO. El auto se puede
+# poner al tamano que se quiera (achique o agrande, sin tope de escala
+# mas alla del pellizco 0.2-3.0); si el bbox transformado NO cabe en el
+# lienzo, el LIENZO CRECE para que quepa. El juego encuadra por bbox
+# del contenido, asi que un lienzo mayor no cambia el tamano del auto
+# (los originales ya tienen muchos tamanos: 272x136, 295x130, 368x172,
+# 470x239); lo que manda es el bbox, y el fx (ruedas, nitro) se
+# transforma con la misma escala+traslacion que el PNG, asi cuerpo y
+# fx quedan coherentes. El lienzo nunca se ACHICA.
+#
+# Cambios (solo CarEditor.java; la vista NO cambia):
+#  1. Se ELIMINA el rechazo "No cabe en el lienzo" + el calculo de
+#     sMax. En su lugar, por eje: si el bbox cabe y esta desplazado,
+#     se RECENTRA (como antes); si no cabe, el lienzo crece en ese
+#     eje a bbox + 2*MARGEN_LIENZO (4 px) y el contenido queda con
+#     ese margen (lo que lo centra). ftx/fty finales son LOS MISMOS
+#     para el PNG y para el fx (ruedas, nitro, Fase 6: editFy y
+#     escalas de llanta no se tocan, solo siguen a ftx/fty).
+#  2. La validacion del PNG transformado pasa a ser GRUESA:
+#     tolValidacion = max(8 px, 5% del esperado), en tamano Y en
+#     posicion. Pasa el ruido de remuestreo (<= ~3 px) y sigue
+#     cazando un PNG realmente mal transformado (en blanco, sin
+#     escalar, a mitad, desplazado: >= ~10-35 px de desfase).
+#     El toast de error ahora trae los numeros reales (medido vs
+#     esperado) para diagnosticar si vuelve a fallar.
+#  3. El toast de exito avisa cuando el lienzo crecio
+#     ("lienzo nuevo 584x197").
+#  4. Se mantienen: pellizco 0.2-3.0, recentrado, respaldos
+#     .antes_editor, escritura atomica PNG + bin + reload().
+#
+# Base esperada: Fase 6 (RUEDA F + RUEDAS) en trabajo/CarEditor.java
+# y trabajo/CarEditorView.java. Idempotente: si ya esta aplicado, lo
+# dice y no hace nada. Si el .smali instalado no trae el cambio (el
+# Java ya estaba parcheado pero la instalacion fallo), se recompila
+# e instala. Respaldos .antes_guardar_fix (no se sobrescriben).
+# Aborto limpio si las anclas no cuadran (no se cambia nada).
+#
+# Uso: desde la raiz del proyecto:
+#   python3 trabajo/instalar_careditor_guardar_fix.txt
+# Despues: bash trabajo/construir-totalfix.txt
+#          adb install -r Drag_racing_totalfix.apk
+#
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+DEST = os.path.join(BASE)
+JAVA_EDITOR = "trabajo/CarEditor.java"
+JAVA_VIEW = "trabajo/CarEditorView.java"
+MARK = "careditor_guardar_fix"
+BAK = ".antes_guardar_fix"
+
+# Base esperada: Fase 6 (flama real, AVAIL 0.50, LINEA_Y 368/480,
+# lista, AdapterBlanco, RUEDA F + RUEDAS).
+ESPERADO_AVAIL = "static final float AVAIL_FRAC = 0.50f;"
+ESPERADO_LINEA = "static final float LINEA_Y_FRAC = 368f / 480f;"
+
+# Las 13 clases (Fase 6): CarEditor, $1-$9, $Datos, $AdapterBlanco,
+# CarEditorView. (javac puede anadir CarEditor$$ExternalSynthetic-
+# Backport0, sintetico: se instala tambien si aparece, no se exige.)
+ESPERADAS_13 = {
+    "CarEditor.smali", "CarEditor$1.smali", "CarEditor$2.smali",
+    "CarEditor$3.smali", "CarEditor$4.smali", "CarEditor$5.smali",
+    "CarEditor$6.smali", "CarEditor$7.smali", "CarEditor$8.smali",
+    "CarEditor$9.smali",
+    "CarEditor$Datos.smali", "CarEditor$AdapterBlanco.smali",
+    "CarEditorView.smali",
+}
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def _reemplazar(texto, viejo, nuevo, obligatorio, que):
+    """Reemplaza un bloque exacto (1 vez). Si es obligatorio y no
+    cuadra, aborta. Si es solo un comentario y no cuadra, avisa y
+    sigue (lo que manda es el codigo)."""
+    n = texto.count(viejo)
+    if n == 0:
+        if obligatorio:
+            fail("ancla %s: no aparece (el archivo no es el "
+                 "esperado?)" % que)
+        print("  (aviso: comentario %s no aparece, se salta)" % que)
+        return texto, False
+    if n != 1:
+        fail("ancla %s: aparece %d veces (se esperaba 1)"
+             % (que, n))
+    if nuevo in texto:
+        if obligatorio:
+            fail("ancla %s: el bloque nuevo ya esta (parche a "
+                 "medias?)" % que)
+        print("  (aviso: comentario %s ya esta, se salta)" % que)
+        return texto, False
+    return texto.replace(viejo, nuevo, 1), True
+
+
+# Pares (viejo, nuevo, que, obligatorio) del editor. Los bloques se
+# generaron desde el Java verificado (CarEditor_guardar_fix.java).
+PARES_EDITOR = [
+
+    (""" * se RECENTRA al guardar (la posicion no manda en el tamano: el
+ * juego encuadra por bbox y cuerpo+fx+nitro se mueven juntos);
+ * si el bbox es MAS GRANDE que el lienzo, NO se guarda y el toast
+ * dice la escala maxima que cabe. NO se expande el lienzo (con el
+ * mismo PNG un lienzo mayor saca el auto mas grande, MC12/RX8).
+""", """ * se RECENTRA al guardar (la posicion no manda en el tamano: el
+ * juego encuadra por bbox y cuerpo+fx+nitro se mueven juntos).
+""", "P0-comentario-fase4", False),
+
+    (""" * Java 8, sin lambdas: solo clases internas anonimas.
+ */""", """ * SIN LIMITE DE LIENZO (7 dic, decision de Melissa): el auto se
+ * puede poner AL TAMANO QUE SE QUIERA (achique o agrande, sin
+ * tope de escala mas alla del pellizco 0.2-3.0); si el bbox
+ * transformado NO cabe en el lienzo, el LIENZO CRECE para que
+ * quepa (por eje: el eje que no cabe crece a bbox + 2*MARGEN, el
+ * que cabe se queda y recentra si esta desplazado). El lienzo
+ * nunca se ACHICA. El juego encuadra por bbox del contenido, asi
+ * que un lienzo mayor no cambia el tamano del auto: lo que manda
+ * es el bbox, y el fx (ruedas, nitro) se transforma con la misma
+ * escala+traslacion que el PNG, asi cuerpo y fx quedan
+ * coherentes. La validacion del PNG transformado sigue existiendo
+ * pero es GRUESA (tolValidacion: max(8 px, 5% del esperado)):
+ * solo caza un PNG realmente mal transformado (dimensiones mal,
+ * bbox fuera del lienzo nuevo, o tamano/posicion muy lejos de lo
+ * esperado). El remuestreo bilineal mueve el bbox medido unos px
+ * en ambas direcciones (al achicar se desvanecen los bordes, al
+ * agrandar se expanden), y la tolerancia vieja de +-2 px lo
+ * rechazaba: el 7 dic 03:30 un GUARDAR a x0.91 (bbox 384x126,
+ * lienzo 400x162) fallo con "El PNG transformado no quedo como
+ * se esperaba" aunque el auto estaba bien puesto.
+ *
+ * Java 8, sin lambdas: solo clases internas anonimas.
+ */""", "P0b-parrafo-sin-limite", False),
+
+    ("""    static final String ADD_CARS = "/sdcard/addcars/";""", """    static final String ADD_CARS = "/sdcard/addcars/";
+
+    // Margen (px) que queda alrededor del contenido cuando el
+    // lienzo CRECE al guardar (SIN LIMITE DE LIENZO, 7 dic): el
+    // lienzo nuevo es bbox + 2*MARGEN, asi el contenido queda
+    // centrado y sin tocar el borde. No manda en el tamano del
+    // juego (manda el bbox), solo deja el PNG bien formado.
+    static final int MARGEN_LIENZO = 4;""", "P1-margen-lienzo", True),
+
+    ("""    // GUARDAR (Fase 4): aplica la transformacion viva (editS,
+    // editTx, editTy) al _Detail.png y al fx del registro, EN
+    // SITIO (misma longitud, patron saveToRecord). Devuelve true
+    // si se guardo. NUNCA en silencio: cada salida tiene toast.
+    // NO toca dealer_gears.txt ni el guardado del jugador.
+    // Misma transformacion para TODO (Fase 0): p' = p*s + t.
+    static boolean guardar(Activity act, String name,
+                           CarEditorView view) {""", """    // Tolerancia GRUESA de la validacion del PNG transformado
+    // (SIN LIMITE DE LIENZO, 7 dic): max(8 px, 5% del esperado).
+    // Cubre el ruido del remuestreo bilineal en ambas direcciones
+    // (achique y agrande mueven el bbox medido unos px) y sigue
+    // cazando errores gruesos (PNG en blanco, sin escalar, a
+    // mitad, o desplazado: >= ~10-35 px de desfase).
+    static float tolValidacion(float esperado) {
+        return Math.max(8f, 0.05f * esperado);
+    }
+
+    // GUARDAR (Fase 4 + SIN LIMITE DE LIENZO 7 dic): aplica la
+    // transformacion viva (editS, editTx, editTy) al _Detail.png
+    // y al fx del registro, EN SITIO (misma longitud, patron
+    // saveToRecord). Devuelve true si se guardo. NUNCA en
+    // silencio: cada salida tiene toast. NO toca
+    // dealer_gears.txt ni el guardado del jugador. Misma
+    // transformacion para TODO (Fase 0): p' = p*s + t. Si el bbox
+    // transformado no cabe en el lienzo, el LIENZO CRECE (por
+    // eje) para que quepa; el lienzo nunca se achica.
+    static boolean guardar(Activity act, String name,
+                           CarEditorView view) {""", "P2-tolValidacion-cabecera", True),
+
+    ("""        // El bbox transformado NO cabe en el lienzo: ninguna
+        // traslacion lo arregla (es mas grande que el lienzo) y
+        // expandir el lienzo cambiaria el tamano en el juego
+        // (MC12/RX8). No se escribe nada.
+        if (bbW > cw + 0.5f || bbH > ch + 0.5f) {
+            float sMax = Math.min(
+                    cw / (float) (bb[2] - bb[0]),
+                    ch / (float) (bb[3] - bb[1]));
+            toast(act, "No cabe en el lienzo " + cw + "x" + ch
+                    + ": baja la escala a x"
+                    + CarEditorView.fmt2(sMax)
+                    + " o menos (ahora x" + CarEditorView.fmt2(s)
+                    + ")");
+            return false;
+        }
+        // El bbox cabe pero esta desplazado fuera del lienzo:
+        // RECENTRAR (solo traslacion). El tamano NO cambia (misma
+        // escala, mismo bbox) y la posicion dentro del lienzo no
+        // manda en el tamano del juego: el juego encuadra por bbox
+        // y cuerpo+fx+nitro se mueven juntos. Se avisa en el toast.
+        boolean recentrado = false;
+        float ftx = tx, fty = ty;
+        if (nL < 0 || nT < 0 || nR > cw || nB > ch) {
+            ftx += cw / 2f - (nL + nR) / 2f;
+            fty += ch / 2f - (nT + nB) / 2f;
+            recentrado = true;
+        }
+""", """        // SIN LIMITE DE LIENZO (7 dic, Melissa): si el bbox
+        // transformado NO cabe en el lienzo, el LIENZO CRECE para
+        // que quepa (por eje: el eje que no cabe crece a bbox +
+        // 2*MARGEN_LIENZO y el contenido queda con ese margen, lo
+        // que lo centra; el eje que cabe se queda como esta). El
+        // lienzo nunca se ACHICA. Si el bbox cabe pero esta
+        // desplazado fuera del lienzo, se RECENTRA (solo
+        // traslacion, como antes: el tamano NO cambia y la
+        // posicion dentro del lienzo no manda en el tamano del
+        // juego, que encuadra por bbox). ftx/fty finales son LOS
+        // MISMOS para el PNG y para el fx (ruedas, nitro): cuerpo
+        // y fx se mueven juntos y quedan coherentes.
+        boolean crecioLienzo = false;
+        boolean recentrado = false;
+        float ftx = tx, fty = ty;
+        int nW = cw, nH = ch;
+        if (bbW <= cw + 0.5f) {
+            if (nL < 0 || nR > cw) {
+                ftx += cw / 2f - (nL + nR) / 2f;
+                recentrado = true;
+            }
+        } else {
+            nW = (int) Math.ceil(bbW) + 2 * MARGEN_LIENZO;
+            ftx += MARGEN_LIENZO - nL;
+            crecioLienzo = true;
+        }
+        if (bbH <= ch + 0.5f) {
+            if (nT < 0 || nB > ch) {
+                fty += ch / 2f - (nT + nB) / 2f;
+                recentrado = true;
+            }
+        } else {
+            nH = (int) Math.ceil(bbH) + 2 * MARGEN_LIENZO;
+            fty += MARGEN_LIENZO - nT;
+            crecioLienzo = true;
+        }
+""", "P3-crecimiento-lienzo", True),
+
+    ("""        // PNG transformado (mismo lienzo, bilineal) y su
+        // validacion: decodificarlo y medir su bbox.
+        Bitmap out = Bitmap.createBitmap(cw, ch,
+                Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(out);
+        Paint pt = new Paint();
+        pt.setFilterBitmap(true);
+        pt.setAntiAlias(true);
+        Matrix m = new Matrix();
+        m.setScale(s, s);
+        m.postTranslate(ftx, fty);
+        cv.drawBitmap(src, m, pt);
+        byte[] pngBytes;
+        try {
+            ByteArrayOutputStream baos =
+                    new ByteArrayOutputStream();
+            out.compress(Bitmap.CompressFormat.PNG, 100, baos);
+            pngBytes = baos.toByteArray();
+        } catch (Throwable t) {
+            toast(act, "No se pudo codificar el PNG: " + t);
+            return false;
+        }
+        Bitmap chk = BitmapFactory.decodeByteArray(pngBytes, 0,
+                pngBytes.length);
+        if (chk == null || chk.getWidth() != cw
+                || chk.getHeight() != ch) {
+            toast(act, "El PNG transformado salio mal: "
+                    + "no se guardo nada");
+            return false;
+        }
+        int[] bb2 = bbox(chk);
+        if (bb2[0] < 0 || bb2[1] < 0 || bb2[2] > cw
+                || bb2[3] > ch
+                || Math.abs((bb2[2] - bb2[0]) - bbW) > 2
+                || Math.abs((bb2[3] - bb2[1]) - bbH) > 2) {
+            toast(act, "El PNG transformado no quedo como se "
+                    + "esperaba: no se guardo nada");
+            return false;
+        }
+""", """        // PNG transformado (lienzo NUEVO nW x nH si crecio,
+        // bilineal) y su validacion: decodificarlo y medir su
+        // bbox. La validacion es GRUESA (tolValidacion): solo caza
+        // un PNG realmente mal transformado (dimensiones mal, bbox
+        // fuera del lienzo nuevo, o tamano/posicion muy lejos de
+        // lo esperado). El remuestreo bilineal mueve el bbox
+        // medido unos px en ambas direcciones, asi que la
+        // tolerancia vieja de +-2 px rechazaba achiques legitimos
+        // (x0.91, 7 dic 03:30). Si falla, el toast trae los
+        // numeros reales (medido vs esperado) para diagnosticar.
+        Bitmap out = Bitmap.createBitmap(nW, nH,
+                Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(out);
+        Paint pt = new Paint();
+        pt.setFilterBitmap(true);
+        pt.setAntiAlias(true);
+        Matrix m = new Matrix();
+        m.setScale(s, s);
+        m.postTranslate(ftx, fty);
+        cv.drawBitmap(src, m, pt);
+        byte[] pngBytes;
+        try {
+            ByteArrayOutputStream baos =
+                    new ByteArrayOutputStream();
+            out.compress(Bitmap.CompressFormat.PNG, 100, baos);
+            pngBytes = baos.toByteArray();
+        } catch (Throwable t) {
+            toast(act, "No se pudo codificar el PNG: " + t);
+            return false;
+        }
+        Bitmap chk = BitmapFactory.decodeByteArray(pngBytes, 0,
+                pngBytes.length);
+        if (chk == null || chk.getWidth() != nW
+                || chk.getHeight() != nH) {
+            toast(act, "El PNG transformado salio mal: "
+                    + "no se guardo nada");
+            return false;
+        }
+        int[] bb2 = bbox(chk);
+        float eL = bb[0] * s + ftx, eT = bb[1] * s + fty;
+        float tolW = tolValidacion(bbW);
+        float tolH = tolValidacion(bbH);
+        if (bb2[0] < 0 || bb2[1] < 0 || bb2[2] > nW
+                || bb2[3] > nH
+                || Math.abs((bb2[2] - bb2[0]) - bbW) > tolW
+                || Math.abs((bb2[3] - bb2[1]) - bbH) > tolH
+                || Math.abs(bb2[0] - eL) > tolW
+                || Math.abs(bb2[1] - eT) > tolH) {
+            toast(act, "El PNG transformado no quedo como se "
+                    + "esperaba: bbox "
+                    + (bb2[2] - bb2[0]) + "x" + (bb2[3] - bb2[1])
+                    + " en (" + bb2[0] + "," + bb2[1] + "), se "
+                    + "esperaba " + CarEditorView.fmt2(bbW) + "x"
+                    + CarEditorView.fmt2(bbH) + " en ("
+                    + CarEditorView.fmt2(eL) + ","
+                    + CarEditorView.fmt2(eT) + "). No se guardo "
+                    + "nada");
+            return false;
+        }
+""", "P4-png-validacion-gruesa", True),
+
+    ("""        toast(act, "Guardado: " + name
+                + ". Vuelve a entrar al auto para verlo"
+                + (recentrado ? " (posicion centrada en el lienzo)"
+                        : ""));
+""", """        toast(act, "Guardado: " + name
+                + (crecioLienzo ? " (lienzo nuevo " + nW + "x" + nH
+                        + ")" : "")
+                + ". Vuelve a entrar al auto para verlo"
+                + (recentrado ? " (posicion centrada en el lienzo)"
+                        : ""));
+""", "P5-toast-exito", True),
+
+]
+
+def aplicar_editor():
+    """Aplica PARES_EDITOR a trabajo/CarEditor.java.
+    Devuelve True si cambio algo, False si ya estaba aplicado."""
+    src = read(JAVA_EDITOR)
+    if ("tolValidacion" in src and "crecioLienzo" in src
+            and "MARGEN_LIENZO" in src):
+        print("  ya esta en CarEditor.java: YA esta aplicado.")
+        return False
+    for viejo, nuevo, que, obl in PARES_EDITOR:
+        src, _ = _reemplazar(src, viejo, nuevo, obl, que)
+    write(JAVA_EDITOR, src)
+    print("  CarEditor.java parcheado.")
+    return True
+
+
+def preflight():
+    """Pre-vuelo: verifica TODAS las anclas ANTES de parchear nada.
+    Si el editor ya esta aplicado, se salta (es idempotente).
+    No escribe nada."""
+    print("== Pre-vuelo (anclas) ==")
+    if not os.path.exists(JAVA_VIEW):
+        fail("no esta %s" % JAVA_VIEW)
+    if not os.path.exists(JAVA_EDITOR):
+        fail("no esta %s" % JAVA_EDITOR)
+    src_v = read(JAVA_VIEW)
+    src_e = read(JAVA_EDITOR)
+    # La vista NO cambia en este fix, pero debe ser la de Fase 6
+    # (si no, la base no es la esperada).
+    for need in (ESPERADO_AVAIL, ESPERADO_LINEA,
+                 "float sComun = 0f;", "float sFija",
+                 "moverNitroA", "modoNitro", "loadFlame",
+                 "ARRASTRE_DX", "paintFlama",
+                 "editFy", "setModoRuedaF", "setModoRuedas",
+                 "paintLlanta"):
+        if need not in src_v:
+            fail("pre-vuelo vista: no trae %s (no es Fase 6?)" % need)
+    editor_ya = ("tolValidacion" in src_e and "crecioLienzo" in src_e
+                 and "MARGEN_LIENZO" in src_e)
+    if editor_ya:
+        print("  (editor ya aplicado: se saltan las anclas)")
+        return
+    for need in ("nombresOriginales", "cambiarReferencia",
+                 "NITRO: ON", "ListView", "ArrayAdapter",
+                 "AdapterBlanco", "guardar(", "validarBin",
+                 "leerFx",
+                 # FASE 6 (base esperada)
+                 "offEscalas", "RUEDA F: ON", "RUEDAS: ON",
+                 "clampF", "wheel1Scale", "wheel2Scale",
+                 # El bloque viejo que se reemplaza
+                 "No cabe en el lienzo"):
+        if need not in src_e:
+            fail("pre-vuelo editor: no trae %s (no es Fase 6?)" % need)
+    for viejo, nuevo, que, obl in PARES_EDITOR:
+        n = src_e.count(viejo)
+        if n != 1:
+            fail("pre-vuelo editor %s: aparece %d veces "
+                 "(se esperaba 1)" % (que, n))
+        if nuevo in src_e:
+            fail("pre-vuelo editor %s: el bloque nuevo ya esta "
+                 "(parche a medias?)" % que)
+    print("  OK [anclas]")
+
+
+def instalar_clase():
+    """Compila SOLO CarEditor.java + CarEditorView.java (nunca
+    *.java: el wildcard falla porque otros archivos necesitan
+    stubs), pasa por d8 + baksmali, verifica las 13 clases y el
+    contenido del .smali, e instala con respaldos .antes_guardar_fix."""
+    print("== Compilar + instalar ==")
+    # LECCION (5 dic): borrar intermedios viejos antes de
+    # recompilar, para no empaquetar clases $N obsoletas.
+    for d in ("java/out", "java/dex", "java/smali"):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+        os.makedirs(d, exist_ok=True)
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_EDITOR, "java/src/com/mod/CarEditor.java")
+    shutil.copy2(JAVA_VIEW, "java/src/com/mod/CarEditorView.java")
+    # Stub de CarBuilder SOLO para compilar (no se instala). La clase
+    # real vive en smali_classes5 y expone le/utf/rec/Rec (name, end,
+    # fO, logoEnd) y put.
+    stub_cb = os.path.join("java/stub/com/mod", "CarBuilder.java")
+    with open(stub_cb, "w", encoding="utf-8") as f:
+        f.write("package com.mod;\n"
+                "public class CarBuilder {\n"
+                "    public static class Rec {\n"
+                "        public String name;\n"
+                "        public int end;\n"
+                "        public int fO;\n"
+                "        public int logoEnd;\n"
+                "    }\n"
+                "    public static int le(byte[] b, int off) { return 0; }\n"
+                "    public static int utf(byte[] b, int off) { return 0; }\n"
+                "    public static Rec rec(byte[] b, int off) { return null; }\n"
+                "    public static void put(byte[] b, int off, int v) {}\n"
+                "}\n")
+    home = os.path.expanduser("~")
+    # NUNCA *.java: solo los dos archivos tocados.
+    run(["javac", "--release", "8", "-cp",
+         os.path.join(home, "Android/platforms/android-34/android.jar"),
+         "-d", "java/out", "java/src/com/mod/CarEditor.java",
+         "java/src/com/mod/CarEditorView.java", stub_cb],
+        "javac")
+    # OJO: CarEditor*.class tambien pesca CarEditorView.class, asi
+    # que se deduplica (d8 con una clase dos veces puede fallar).
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/CarEditor*.class")
+        + glob.glob("java/out/com/mod/CarEditorView*.class")))
+    print("  clases:", len(clases))
+    if not clases:
+        fail("javac no produjo CarEditor*.class")
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"), "--release",
+         "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/CarEditor*.smali")
+        + glob.glob("java/smali/com/mod/CarEditorView*.smali")))
+    if not smalis:
+        fail("baksmali no produjo CarEditor*.smali")
+    esperadas = {os.path.basename(c)[:-len(".class")] + ".smali"
+                 for c in clases}
+    halladas = {os.path.basename(s) for s in smalis}
+    faltan = esperadas - halladas
+    if faltan:
+        fail("baksmali no produjo: %s (halladas: %s)"
+             % (", ".join(sorted(faltan)),
+                ", ".join(sorted(halladas))))
+    faltan13 = ESPERADAS_13 - halladas
+    if faltan13:
+        fail("no estan las 13 clases: faltan %s"
+             % ", ".join(sorted(faltan13)))
+    if "CarEditor.smali" not in halladas:
+        fail("baksmali no produjo CarEditor.smali")
+    if "CarEditorView.smali" not in halladas:
+        fail("baksmali no produjo CarEditorView.smali")
+    checks = {
+        "CarEditor.smali": ("tap(Landroid/content/Context;)V",
+                            "showList(", "openEditor(", "extraNames(",
+                            "guardar(", "reloadLists", "validarBin",
+                            "escribirAtomico", "antes_editor",
+                            "nombresOriginales(", "cambiarReferencia(",
+                            "ListView",
+                            "AdapterBlanco",
+                            # FASE 6
+                            "offEscalas", "clampF", "wheel1Scale",
+                            "wheel2Scale", "RUEDA F", "RUEDAS",
+                            # SIN LIMITE DE LIENZO (este fix)
+                            "lienzo nuevo", "tolValidacion",
+                            "MARGEN_LIENZO"),
+        "CarEditorView.smali": ("onDraw(", "LINEA_Y_FRAC",
+                            "AVAIL_FRAC", "onTouchEvent(",
+                            "paintFantasma", "setAlpha", "getWidth",
+                            "restaurar(", "getDatos",
+                            "setModoNitro", "moverNitroA",
+                            "isNitroMovido", "getNitroX",
+                            "loadFlame", "ARRASTRE_DX",
+                            "graphics/nitro.png",
+                            "setModoRuedaF",
+                            "isRuedaFMovido", "getEditFy",
+                            "setModoRuedas", "isRuedasMovido",
+                            "getEditScaleR", "getEditScaleF",
+                            "paintLlanta"),
+        "CarEditor$1.smali": ("Ljava/lang/Runnable;",),
+        "CarEditor$2.smali": ("DialogInterface$OnClickListener",),
+        "CarEditor$3.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$4.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$5.smali": ("Landroid/view/View$OnClickListener;",),
+        "CarEditor$6.smali": ("Landroid/view/View$OnClickListener;",
+                              "NITRO: ON", "setModoNitro"),
+        "CarEditor$7.smali": (
+            "Landroid/widget/AdapterView$OnItemClickListener;",
+            "cambiarReferencia"),
+        "CarEditor$8.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDA F: ON", "setModoRuedaF"),
+        "CarEditor$9.smali": ("Landroid/view/View$OnClickListener;",
+                              "RUEDAS: ON", "setModoRuedas"),
+        "CarEditor$AdapterBlanco.smali": ("getView", "setTextColor",
+                                          "ArrayAdapter"),
+    }
+    # El viejo "No cabe" NO debe estar en el .smali nuevo.
+    ausentes = {
+        "CarEditor.smali": ("No cabe en el lienzo",
+                            "baja la escala"),
+    }
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        sm = read(smali_src)
+        if not sm.strip():
+            fail("%s esta vacio" % nombre)
+        for need in checks.get(nombre, ()):
+            if need not in sm:
+                fail("%s no trae %s" % (nombre, need))
+        for no in ausentes.get(nombre, ()):
+            if no in sm:
+                fail("%s todavia trae %s (el fix no se aplico?)"
+                     % (nombre, no))
+    if not os.path.isdir(DEST):
+        fail("no esta %s" % DEST)
+    for smali_src in smalis:
+        nombre = os.path.basename(smali_src)
+        dst = os.path.join(DEST, nombre)
+        if os.path.exists(dst):
+            backup(dst, BAK)
+        shutil.copy2(smali_src, dst)
+    print("  OK [%d clases instaladas en %s: %s]"
+          % (len(smalis), DEST, ", ".join(sorted(halladas))))
+
+
+print("== Editor: SIN LIMITE DE LIENZO + validacion gruesa ==")
+print("  (el lienzo crece si el bbox no cabe; GUARDAR ya no")
+print("   rechaza el achique ni el agrande legitimo)")
+
+if not os.path.isdir("dec_totalfix"):
+    fail("no esta dec_totalfix (corre desde la raiz del proyecto)")
+if not os.path.isdir(DEST):
+    fail("no esta %s" % DEST)
+
+preflight()
+cambio_editor = aplicar_editor()
+# Idempotencia REAL: no basta con que el Java este parcheado (la
+# primera corrida puede haber fallado en la verificacion del .smali
+# y no haber instalado nada). Solo se salta si el .smali YA instalado
+# en dec_totalfix trae el codigo nuevo; si no, se recompila e
+# instala aunque el Java ya este listo.
+if not cambio_editor:
+    smali_e = os.path.join(DEST, "CarEditor.smali")
+    editor_ok = False
+    if os.path.exists(smali_e):
+        txt_e = read(smali_e)
+        editor_ok = ("tolValidacion" in txt_e
+                     and "lienzo nuevo" in txt_e
+                     and "No cabe en el lienzo" not in txt_e)
+    if editor_ok:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("No se recompilo ni reinstalo nada.")
+        sys.exit(0)
+    print("  (Java ya parcheado, pero el .smali instalado no trae "
+          "el cambio: se recompila e instala)")
+
+instalar_clase()
+print("LISTO. Marca: " + MARK)

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PROBAR -> GenTuner para generados HORNEADOS tambien (2 dic, v3).
+v3: el chequeo ya no es solo por nombre en cars_extra.bin (eso falla
+cuando el auto ya esta horneado en cars.bin), sino por
+DealerGears.isGeneratedCar(car): nombre en cars_extra.bin (sin hornear)
+O tipo posicional >= 112 (horneado). Los originales tienen tipo < 112.
+CORRER no se toca: ya cae a car.getType() cuando el nombre no esta
+en cars_extra.bin, que es lo correcto para un horneado.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_probar_tuner_v3.txt
+Despues: python3 trabajo/patch_tuner_gen.txt && bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+(El patch_tuner_gen recompila DealerGears.java con isGeneratedCar.)
+Respaldo: CarLotView$6.smali.antes_probar3
+"""
+import os, sys, shutil
+
+P = "dec_totalfix/smali_classes2/com/creativemobile/engine/view/CarLotView$6.smali"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+if not os.path.exists(P):
+    print("ERROR: no está %s" % P); sys.exit(1)
+
+s = read(P)
+
+if "isGeneratedCar" in s:
+    print("Ya aplicado v3 (isGeneratedCar). Nada que hacer.")
+    sys.exit(0)
+
+if not os.path.exists(P + ".antes_probar3"):
+    shutil.copy2(P, P + ".antes_probar3")
+
+# --- Caso A: ya tiene v2 (isGenerated por nombre) -> cambiar a isGeneratedCar ---
+V2 = """    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v1}, Lcom/mod/DealerGears;->isGenerated(Ljava/lang/String;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_probar"""
+V3 = """    invoke-static {v0}, Lcom/mod/DealerGears;->isGeneratedCar(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_probar
+
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1"""
+if V2 in s:
+    s = s.replace(V2, V3, 1)
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(s)
+    print("OK [CarLotView$6 v2 -> v3: isGeneratedCar (horneados tambien)]")
+    print("Ahora: python3 trabajo/patch_tuner_gen.txt && bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    sys.exit(0)
+
+# --- Caso B: archivo original (sin parche) -> aplicar el click completo v3 ---
+ANCLA = """.method public click()V
+    .locals 7
+
+    .line 460
+"""
+NUEVO_CLICK = """.method public click()V
+    .locals 7
+    .catch Ljava/lang/Exception; {:try_tuner .. :try_tuner_end} :catch_tuner
+
+    # --- TUNER GENERADOS (incluye horneados): si es generado, abrir GenTuner ---
+    iget-object v0, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v0}, Lcom/creativemobile/engine/view/CarLotView;->access$200(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/game/Car;
+
+    move-result-object v0
+
+    invoke-static {v0}, Lcom/mod/DealerGears;->isGeneratedCar(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :orig_probar
+
+    invoke-virtual {v0}, Lcom/creativemobile/engine/game/Car;->getCarName()Ljava/lang/String;
+
+    move-result-object v1
+
+    :try_tuner
+    iget-object v3, p0, Lcom/creativemobile/engine/view/CarLotView$6;->this$0:Lcom/creativemobile/engine/view/CarLotView;
+
+    invoke-static {v3}, Lcom/creativemobile/engine/view/CarLotView;->access$000(Lcom/creativemobile/engine/view/CarLotView;)Lcom/creativemobile/engine/ViewListener;
+
+    move-result-object v3
+
+    sput-object v3, Lcom/mod/GenTuner;->tunerListener:Lcom/creativemobile/engine/ViewListener;
+
+    invoke-interface {v3}, Lcom/creativemobile/engine/ViewListener;->getContext()Landroid/content/Context;
+
+    move-result-object v3
+
+    invoke-static {v3, v0, v1}, Lcom/mod/GenTuner;->show(Landroid/content/Context;Lcom/creativemobile/engine/game/Car;Ljava/lang/String;)V
+    :try_tuner_end
+
+    return-void
+
+    :catch_tuner
+    move-exception v3
+
+    goto :orig_probar
+
+    :orig_probar
+
+    .line 460
+"""
+if ANCLA in s:
+    s = s.replace(ANCLA, NUEVO_CLICK, 1)
+    with open(P, "w", encoding="utf-8") as f:
+        f.write(s)
+    print("OK [CarLotView$6 -> v3 completo: isGeneratedCar]")
+    print("Ahora: python3 trabajo/patch_tuner_gen.txt && bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+    sys.exit(0)
+
+print("ERROR: no encontré ni el patrón v2 ni el inicio de click(). Revisa el archivo.")
+sys.exit(1)

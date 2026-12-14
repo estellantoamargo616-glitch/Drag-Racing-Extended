@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Parche v2: PRESETS DEL SELECTOR DE TAMAÑO con lienzos de autos ORIGINALES.
+Reemplaza los presets del parche anterior (Normal 400x162 / 4x4 470x239)
+por los lienzos reales de originales:
+    0 = Seguir tipo (por defecto)
+    1 = Elise (272x136)         <- el patrón / resize
+    2 = Golf GTI (295x130)
+    3 = Firestarter (368x172)   <- normal más grande
+    4 = Camión (470x239)
+    5 = Personalizado (Ancho/Alto)
+El Mastretta y el VUHL NO son originales, así que no van de presets:
+la prueba es crearlos con el lienzo del Elise y que su contenido quede
+a su tamaño (o lo más aproximado) para que se vea coherente.
+Requiere que ya esté aplicado patch_tamano_lienzo_totalfix.txt.
+Uso (desde la carpeta del proyecto, donde está dec_totalfix/):
+  python3 trabajo/patch_tamano_presets_v2.txt
+Respaldo .antes_presets2 de cada archivo que toca.
+"""
+import os, sys, shutil
+
+BASE = "dec_totalfix/smali_classes5/com/mod"
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+def backup(p):
+    b = p + ".antes_presets2"
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+
+def rep_once(path, old, new, tag):
+    s = read(path)
+    n = s.count(old)
+    if n != 1:
+        print("ERROR [%s]: ancla aparece %d veces (se esperaba 1) en %s" % (tag, n, path))
+        sys.exit(1)
+    write(path, s.replace(old, new, 1))
+    print("  OK [%s]" % tag)
+
+# ---------------------------------------------------------------- CarForm: opciones
+CF = os.path.join(BASE, "CarForm.smali")
+print("== CarForm ==")
+backup(CF)
+rep_once(CF,
+    'const-string v3, "Normal (400x162)"',
+    'const-string v3, "Elise (272x136)"',
+    "cf-elise")
+rep_once(CF,
+    '''    const-string v3, "4x4 (470x239)"
+
+    invoke-virtual {v9, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v3, "Personalizado"''',
+    '''    const-string v3, "Golf GTI (295x130)"
+
+    invoke-virtual {v9, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v3, "Firestarter (368x172)"
+
+    invoke-virtual {v9, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v3, "Camión (470x239)"
+
+    invoke-virtual {v9, v3}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+
+    const-string v3, "Personalizado"''',
+    "cf-mas-presets")
+
+# ---------------------------------------------------------------- CarForm$7: personalizado ahora es pos 5
+C7 = os.path.join(BASE, "CarForm$7.smali")
+print("== CarForm$7 ==")
+backup(C7)
+rep_once(C7,
+    "    const/4 p2, 0x3\n\n    if-ne p3, p2, :cond_0",
+    "    const/4 p2, 0x5\n\n    if-ne p3, p2, :cond_0",
+    "c7-pos5")
+
+# ---------------------------------------------------------------- CarForm$5: mapeo pos -> tamaño
+C5 = os.path.join(BASE, "CarForm$5.smali")
+print("== CarForm$5 ==")
+backup(C5)
+s5 = read(C5)
+a = s5.find("    const/4 v30, 0x0\n\n    sput v30, Lcom/mod/ImageProc;->customW:I")
+if a < 0:
+    print("ERROR: no se halló el bloque tsz en CarForm$5"); sys.exit(1)
+b = s5.find("    :tsz_done\n", a)
+if b < 0:
+    print("ERROR: no se halló :tsz_done"); sys.exit(1)
+b = b + len("    :tsz_done\n")
+NEW_MAP = """    const/4 v30, 0x0
+
+    sput v30, Lcom/mod/ImageProc;->customW:I
+
+    sput v30, Lcom/mod/ImageProc;->customH:I
+
+    sget-object v30, Lcom/mod/CarForm;->sizeSpinner:Landroid/widget/Spinner;
+
+    if-eqz v30, :tsz_done
+
+    invoke-virtual {v30}, Landroid/widget/Spinner;->getSelectedItemPosition()I
+
+    move-result v30
+
+    if-nez v30, :tsz_1
+
+    goto :tsz_done
+
+    :tsz_1
+    const/4 v31, 0x1
+
+    if-ne v30, v31, :tsz_2
+
+    const/16 v31, 0x110
+
+    sput v31, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v31, 0x88
+
+    sput v31, Lcom/mod/ImageProc;->customH:I
+
+    goto :tsz_done
+
+    :tsz_2
+    const/4 v31, 0x2
+
+    if-ne v30, v31, :tsz_3
+
+    const/16 v31, 0x127
+
+    sput v31, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v31, 0x82
+
+    sput v31, Lcom/mod/ImageProc;->customH:I
+
+    goto :tsz_done
+
+    :tsz_3
+    const/4 v31, 0x3
+
+    if-ne v30, v31, :tsz_4
+
+    const/16 v31, 0x170
+
+    sput v31, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v31, 0xac
+
+    sput v31, Lcom/mod/ImageProc;->customH:I
+
+    goto :tsz_done
+
+    :tsz_4
+    const/4 v31, 0x4
+
+    if-ne v30, v31, :tsz_5
+
+    const/16 v31, 0x1d6
+
+    sput v31, Lcom/mod/ImageProc;->customW:I
+
+    const/16 v31, 0xef
+
+    sput v31, Lcom/mod/ImageProc;->customH:I
+
+    goto :tsz_done
+
+    :tsz_5
+    sget-object v31, Lcom/mod/CarForm;->sizeWEdit:Landroid/widget/EditText;
+
+    sget-object v32, Lcom/mod/CarForm;->sizeHEdit:Landroid/widget/EditText;
+
+    if-eqz v31, :tsz_done
+
+    if-eqz v32, :tsz_done
+
+    invoke-virtual {v31}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v31
+
+    invoke-virtual {v31}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v31
+
+    invoke-virtual {v31}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v31
+
+    invoke-virtual {v31}, Ljava/lang/String;->length()I
+
+    move-result v30
+
+    if-eqz v30, :tsz_done
+
+    const/4 v33, 0x4
+
+    if-le v30, v33, :tsz_done
+
+    invoke-static {v31}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v31
+
+    invoke-virtual {v32}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+
+    move-result-object v32
+
+    invoke-virtual {v32}, Ljava/lang/Object;->toString()Ljava/lang/String;
+
+    move-result-object v32
+
+    invoke-virtual {v32}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v32
+
+    invoke-virtual {v32}, Ljava/lang/String;->length()I
+
+    move-result v30
+
+    if-eqz v30, :tsz_done
+
+    const/4 v33, 0x4
+
+    if-le v30, v33, :tsz_done
+
+    invoke-static {v32}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result v32
+
+    const/16 v30, 0xc8
+
+    if-ge v31, v30, :tsz_whi
+
+    const/16 v31, 0xc8
+
+    :tsz_whi
+    const/16 v30, 0x320
+
+    if-le v31, v30, :tsz_wok
+
+    move v31, v30
+
+    :tsz_wok
+    const/16 v30, 0x64
+
+    if-ge v32, v30, :tsz_hhi
+
+    const/16 v32, 0x64
+
+    :tsz_hhi
+    const/16 v30, 0x190
+
+    if-le v32, v30, :tsz_hok
+
+    move v32, v30
+
+    :tsz_hok
+    sput v31, Lcom/mod/ImageProc;->customW:I
+
+    sput v32, Lcom/mod/ImageProc;->customH:I
+
+    :tsz_done
+"""
+write(C5, s5[:a] + NEW_MAP + s5[b:])
+print("  OK [c5-mapa]")
+
+print("LISTO. Marca: cond_tamano_presets2")
+print("Presets: Seguir tipo / Elise 272x136 / Golf 295x130 / Firestarter 368x172 / Camión 470x239 / Personalizado.")
+print("Ahora construye el APK desde dec_totalfix/ e instala.")

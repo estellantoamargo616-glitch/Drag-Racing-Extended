@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PATCH PUNTERO OFFSET +4 — la flama en el editor lleva Offset X +4 (2 dic).
+La flama del juego se ancla con translate 5%,-25% + Offset X +4 (como en
+el editor de PC): su esquina superior izquierda queda en
+(nitroX - 0.65 + 4, nitroY - 5.5) = (nitroX + 3.35, nitroY - 5.5).
+El NitroView de TotalFix tenia flameL() = nitroX - 0.65 (sin el +4),
+por eso la cruz y la flama salian 4 px corridas a la izquierda en el
+editor respecto a la carrera. Este parche suma +4.0f en flameL(),
+que es el unico lugar donde se define el anclaje: con eso se corrigen
+a la vez la flama dibujada, la cruz (base) y el toque.
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/patch_puntero_offset4.txt
+Luego: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+"""
+import os, re, shutil, sys
+
+P = "dec_totalfix/smali_classes5/com/mod/WheelPicker$NitroView.smali"
+BAK = P + ".antes_offset4"
+
+if not os.path.exists(P):
+    print("ERROR: no está", P); sys.exit(1)
+with open(P, "r", encoding="utf-8", errors="replace") as f:
+    txt = f.read()
+if "offset4" in txt or "0x40800000    # 4.0f" in txt and "flameL" in txt:
+    # chequeo simple de idempotencia: buscar el marcador que dejamos
+    if "Offset X +4" in txt:
+        print("ERROR: el offset +4 ya está aplicado"); sys.exit(1)
+if not os.path.exists(BAK):
+    shutil.copy2(P, BAK)
+    print("Respaldo:", BAK)
+
+# flameL(): nitroX - 0.65 (en el smali real es sub-float con 0x3f266666).
+# Insertar +4.0f justo antes del return de flameL().
+m = re.search(
+    r"(\.method[^\n]*\bflameL\(\)F.*?"
+    r"(?:add-float|sub-float)/2addr v0, v1\s*\n)"
+    r"(\s*return v0)",
+    txt, re.S)
+if not m:
+    print("ERROR: no se halló flameL() con (add|sub)-float/2addr v0, v1 + return v0")
+    print("Buscando el método flameL:")
+    m2 = re.search(r"\.method[^\n]*\bflameL\(\)F(.*?)\.end method", txt, re.S)
+    print(m2.group(1)[:800] if m2 else "(no se halló flameL)")
+    sys.exit(1)
+
+nuevo = (
+    m.group(1)
+    + "\n"
+    "    # Offset X +4 (translate 5% del editor de PC): la flama del juego\n"
+    "    # se ancla en (nitroX - 0.65 + 4, nitroY - 5.5).\n"
+    "    const/high16 v1, 0x40800000    # 4.0f\n"
+    "\n"
+    "    add-float/2addr v0, v1\n"
+    + m.group(2)
+)
+txt2 = txt[:m.start()] + nuevo + txt[m.end():]
+with open(P, "w", encoding="utf-8") as f:
+    f.write(txt2)
+print("OK: flameL() ahora es nitroX - 0.65 + 4 = nitroX + 3.35")
+print("PARCHE OFFSET +4 APLICADO en", P)
+print("Ahora: bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk")
+print("Prueba: en el editor, toca el escape — la cruz N y la flama deben quedar JUSTO en el escape, y en la carrera igual.")

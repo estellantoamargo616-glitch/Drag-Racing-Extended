@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""MOVER un auto creado por (dx, dy) pixeles de lienzo (traslacion pura,
+sin escala). NO toca el APK ni dec_totalfix. Solo Python + adb
+(o --local para probar).
+
+EXPERIMENTO (Melissa, 6 dic 14:56): "pongamos la base del Tsuru 10
+pixeles abajo (osea donde las ruedas tocan el suelo)". Su hallazgo:
+el PNG (carroceria) no puede sacar las ruedas fuera de su bbox, asi
+que el auto queda visualmente ~10 px por arriba (las ruedas, dibujadas
+aparte en el fx, sobresalen ~10 px por abajo del bbox; el juego
+encuadra por bbox). El tamano SI esta bien; falta bajar la base 10 px
+para que las ruedas toquen el suelo.
+
+Lo que hace: toma un auto CREADO y lo traslada (dx, dy) px de lienzo:
+  1. Baja /sdcard/addcars/cars_extra.bin y el <nombre>_Detail.png del
+     creado (primero de /sdcard/addcars/assets/, si no de /sdcard/addcars/).
+  2. Traslada el CONTENIDO del PNG (dx, dy) DENTRO del mismo lienzo:
+     el lienzo (WxH del IHDR) NO cambia. dx/dy se redondean al entero
+     mas cercano, asi la traslacion es EXACTA (sin re-muestreo: pegar
+     a offset entero no desenfoca nada, a diferencia de escalar).
+  3. Transforma el fx del registro con LA MISMA traslacion (X1/Y1/
+     X2/Y2, d1/d2/d3) y el nitro se mueve con el cuerpo. wheelD NO
+     cambia (s=1, no hay escala). Con s=1 la regla de centros de
+     disco (d+21.5)+t-21.5 se reduce a d+t, asi que se suma directo.
+  4. Escribe el registro parcheado EN SITIO (misma longitud, sin
+     borrar ni recrear el auto) y sube el PNG trasladado, con escritura
+     atomica via .tmp + mv.
+  5. Hace respaldo de cars_extra.bin y del _Detail.png original ANTES
+     de tocar nada (trabajo/respaldo_mover/, no se sobrescribe).
+
+VALIDACION: el bbox trasladado debe caber en el lienzo; si se sale,
+AVISA con el bbox que quedaria y NO escribe nada (nunca recorta en
+silencio). Para el Tsuru actual (bbox 400x145, lienzo 400x162,
+dy=+10 -> bbox (0,10,400,155)) cabe justo.
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/mover_auto.txt <nombre> <dx> <dy>
+  python3 trabajo/mover_auto.txt Tsuru 0 10
+  python3 trabajo/mover_auto.txt 0 10        (el Tsuru, por defecto)
+  python3 trabajo/mover_auto.txt --restaurar <nombre>
+  python3 trabajo/mover_auto.txt --local DIR <nombre> <dx> <dy>
+     (--local: en vez de adb usa DIR como si fuera /sdcard/addcars/;
+      solo para probar sin tocar el telefono.)
+
+Despues de correrlo: cierra el juego POR COMPLETO (quitalo de
+recientes) y vuelve a abrirlo, entra al garage o a una carrera con
+el auto y mira:
+  - ¿El auto bajo 10 px (las ruedas tocan el suelo / la linea
+    amarilla)? ¿El tamano NO cambio? ¿Precio/nivel/marchas/curva
+    intactos?
+QUE SIGNIFICA CADA RESULTADO:
+  - Si BAJA: la traslacion dentro del lienzo SI mueve el auto en el
+    juego (el juego ancla por lienzo/ruedas, no re-centra por bbox).
+    El desfase vertical se corrige con traslaciones.
+  - Si NO BAJA (se ve igual): el juego re-centra por bbox y la
+    traslacion dentro del lienzo no mueve nada. El desfase vertical
+    habria que resolverlo de otra forma (p. ej. tocando la Y de las
+    ruedas o el bbox).
+Para deshacerlo: --restaurar (devuelve el bin y el PNG originales).
+"""
+import argparse
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+# ---------------------------------------------------------------- parser
+# Reusado de experimento_fase0_escala.txt:
+# strings con prefijo 2 B BE = conteo de BYTES + UTF-16-LE.
+
+def u16(b, o):
+    return struct.unpack_from(">H", b, o)[0]
+
+def utf(b, o):
+    n = u16(b, o)
+    o += 2
+    s = b[o:o + n].decode("utf-16-le", "replace")
+    return s, o + n
+
+def i32(b, o):
+    return struct.unpack_from("<i", b, o)[0]
+
+def parse_extra(d):
+    """Recorre cars_extra.bin completo. Devuelve lista de dicts.
+    Cada dict: name, start, end, fO, nitro_off, f (12 floats),
+    d2y, d3x, d3y, nx, ny. Aborta si el archivo no recorre limpio."""
+    if len(d) < 4:
+        raise ValueError("cars_extra.bin demasiado corto (< 4 B)")
+    n = struct.unpack_from("<i", d, 0)[0]
+    if n < 0 or n > 10000:
+        raise ValueError("conteo de creados imposible: %d" % n)
+    o = 4
+    recs = []
+    for idx in range(n):
+        start = o
+        name, o = utf(d, o)
+        _, o = utf(d, o)                      # desc
+        o += 40                               # bloque de ints
+        ng = i32(d, o)
+        if ng < 0 or ng > 20:
+            raise ValueError("marchas imposibles en %s: %d" % (name, ng))
+        o += 4 + ng * 4
+        m = i32(d, o)
+        if m < 0 or m > 200:
+            raise ValueError("curva imposible en %s: %d puntos" % (name, m))
+        o += 4 + m * 8
+        fO = o
+        f = [struct.unpack_from("<f", d, fO + 4 * i)[0] for i in range(12)]
+        d2y = struct.unpack_from("<f", d, fO + 48)[0]
+        d3x = struct.unpack_from("<f", d, fO + 52)[0]
+        d3y = struct.unpack_from("<f", d, fO + 56)[0]
+        o = fO + 48 + 63                      # 12 floats + 63 B (tinte)
+        _, o = utf(d, o)                      # logo
+        _, o = utf(d, o)
+        _, o = utf(d, o)
+        nitro_off = o
+        nx, ny = struct.unpack_from("<ii", d, o)
+        o += 20
+        _, o = utf(d, o)                      # Wheel0
+        _, o = utf(d, o)                      # Wheel0
+        o += 8 + 28 + 1 + 4
+        recs.append({"idx": idx, "name": name, "start": start, "end": o,
+                     "fO": fO, "nitro_off": nitro_off, "f": f,
+                     "d2y": d2y, "d3x": d3x, "d3y": d3y,
+                     "nx": nx, "ny": ny})
+    if o != len(d):
+        raise ValueError("cars_extra.bin no recorre limpio: termina en "
+                         "offset %d pero el archivo mide %d B" % (o, len(d)))
+    return recs
+
+# ---------------------------------------------------------------- telefono
+# Abstrae adb o un directorio local (--local) con la misma interfaz.
+
+class Phone:
+    def __init__(self, local_dir=None):
+        self.local = local_dir
+
+    def _lpath(self, remote):
+        # /sdcard/addcars/X -> DIR/X ; /sdcard/addcars/assets/X -> DIR/assets/X
+        rel = remote.replace("/sdcard/addcars/", "", 1)
+        return os.path.join(self.local, rel)
+
+    def pull(self, remote, local):
+        if self.local:
+            src = self._lpath(remote)
+            if not os.path.isfile(src):
+                return False
+            shutil.copyfile(src, local)
+            return True
+        r = subprocess.run(["adb", "pull", remote, local],
+                           capture_output=True, text=True)
+        return os.path.isfile(local) and os.path.getsize(local) > 0
+
+    def push_tmp_mv(self, local, remote):
+        """Sube via .tmp + mv (atomico, mismo patron que saveToRecord)."""
+        tmp_remote = remote + ".tmp"
+        if self.local:
+            dst = self._lpath(remote)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(local, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+            return True
+        r = subprocess.run(["adb", "push", local, tmp_remote],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print("  adb push fallo: %s" % (r.stdout + r.stderr).strip())
+            return False
+        r = subprocess.run(["adb", "shell", "mv", tmp_remote, remote],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            print("  adb shell mv fallo: %s" % (r.stdout + r.stderr).strip())
+            return False
+        return True
+
+    def exists(self, remote):
+        if self.local:
+            return os.path.isfile(self._lpath(remote))
+        r = subprocess.run(["adb", "shell", "test", "-f", remote],
+                           capture_output=True)
+        return r.returncode == 0
+
+# ---------------------------------------------------------------- imagen
+def png_info(path):
+    """(W, H, bbox) del PNG. bbox = (x0, y0, x1, y1) del contenido
+    no transparente (canal alfa), o None si es todo transparente."""
+    from PIL import Image
+    img = Image.open(path).convert("RGBA")
+    w, h = img.size
+    bbox = img.split()[3].getbbox()
+    return w, h, bbox, img
+
+def move_png(img, dx, dy):
+    """Traslada el contenido (dx, dy) px ENTEROS dentro del mismo
+    lienzo. El lienzo NO cambia. Devuelve la imagen nueva (RGBA,
+    mismo WxH). Como el offset es entero, pegar es EXACTO (sin
+    re-muestreo ni desenfoque); el fondo que queda vacio es
+    transparente."""
+    from PIL import Image
+    w, h = img.size
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.paste(img, (dx, dy), img)
+    return out
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(
+        description="Mueve un creado (dx, dy) px de lienzo (PNG + fx).")
+    ap.add_argument("nombre", nargs="?", default=None,
+                    help="nombre del creado (por defecto Tsuru_GSR_2000)")
+    ap.add_argument("dx", nargs="?", type=float, default=None,
+                    help="pixeles de lienzo en X (se redondea a entero)")
+    ap.add_argument("dy", nargs="?", type=float, default=None,
+                    help="pixeles de lienzo en Y (se redondea a entero)")
+    ap.add_argument("--restaurar", action="store_true",
+                    help="restaura bin y PNG desde el respaldo")
+    ap.add_argument("--local", metavar="DIR", default=None,
+                    help="usa DIR como /sdcard/addcars/ (simulacion)")
+    args = ap.parse_args()
+
+    # un solo argumento numerico = dx para el Tsuru (como la Fase 0)
+    nombre = args.nombre
+    dx = args.dx
+    dy = args.dy
+    if nombre is not None and dx is None:
+        try:
+            dx = float(nombre)
+            nombre = None
+        except ValueError:
+            pass
+    if nombre is None:
+        nombre = "Tsuru_GSR_2000"
+    if dx is None:
+        dx = 0.0
+    if dy is None:
+        dy = 0.0
+    # dx/dy se redondean al entero mas cercano: la traslacion es
+    # exacta y el PNG y el fx se mueven por EL MISMO entero.
+    idx = int(round(dx))
+    idy = int(round(dy))
+    if idx != dx or idy != dy:
+        print("dx/dy con decimales: (%.2f, %.2f) -> enteros (%d, %d)"
+              % (dx, dy, idx, idy))
+
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        print("ERROR: falta Pillow (PIL). Instala con:")
+        print("  pip3 install pillow")
+        return 1
+
+    if not args.restaurar and idx == 0 and idy == 0:
+        print("dx=0 dy=0: nada que mover.")
+        return 0
+
+    phone = Phone(args.local)
+    base = args.local if args.local else "trabajo"
+    bakdir = os.path.join(base, "respaldo_mover")
+    os.makedirs(bakdir, exist_ok=True)
+    work = os.path.join(base, "mover_tmp")
+    os.makedirs(work, exist_ok=True)
+
+    BIN_REMOTE = "/sdcard/addcars/cars_extra.bin"
+    bin_local = os.path.join(work, "cars_extra.bin")
+
+    # ---- bajar el bin
+    if not phone.pull(BIN_REMOTE, bin_local):
+        print("No se pudo bajar /sdcard/addcars/cars_extra.bin")
+        print("(si no hay creados en el telefono, crea uno primero)")
+        return 1
+    d = bytearray(open(bin_local, "rb").read())
+    try:
+        recs = parse_extra(d)
+    except ValueError as e:
+        print("ERROR al leer cars_extra.bin: %s" % e)
+        return 1
+    print("creados en el telefono: %d" % len(recs))
+    for r in recs:
+        print("  %d: %s" % (r["idx"], r["name"]))
+
+    # ---- hallar el auto (exacto, si no subcadena unica)
+    sel = None
+    for r in recs:
+        if r["name"].lower() == nombre.lower():
+            sel = r
+            break
+    if sel is None:
+        cands = [r for r in recs if nombre.lower() in r["name"].lower()]
+        if len(cands) == 1:
+            sel = cands[0]
+        else:
+            print("no hay un unico creado que coincida con %r" % nombre)
+            return 1
+    print("auto: %s (idx %d)" % (sel["name"], sel["idx"]))
+
+    # ---- hallar su _Detail.png (assets primero, si no addcars)
+    detail_remote = None
+    detail_local = os.path.join(work, "%s_Detail.png" % sel["name"])
+    for cand in ("/sdcard/addcars/assets/%s_Detail.png" % sel["name"],
+                 "/sdcard/addcars/%s_Detail.png" % sel["name"]):
+        if phone.pull(cand, detail_local):
+            detail_remote = cand
+            break
+    if detail_remote is None:
+        print("SIN _Detail.png para %s en el telefono" % sel["name"])
+        return 1
+    print("_Detail.png: %s" % detail_remote)
+
+    # ---- respaldos (no se sobrescriben: guardan el estado ORIGINAL)
+    bak_bin = os.path.join(bakdir, "cars_extra.bin.antes_mover")
+    bak_png = os.path.join(bakdir, "%s_Detail.png.antes_mover" % sel["name"])
+
+    if args.restaurar:
+        # devuelve bin y PNG originales (via .tmp + mv); si no hay
+        # respaldo completo, no toca nada
+        if not os.path.exists(bak_bin) or not os.path.exists(bak_png):
+            print("no hay respaldo completo para restaurar")
+            return 1
+        if not phone.push_tmp_mv(bak_bin, BIN_REMOTE):
+            return 1
+        if not phone.push_tmp_mv(bak_png, detail_remote):
+            return 1
+        print("RESTAURADO: %s vuelve a su estado original." % sel["name"])
+        print("Cierra el juego por completo y vuelve a abrirlo.")
+        return 0
+
+    if not os.path.exists(bak_bin):
+        shutil.copyfile(bin_local, bak_bin)
+        print("respaldo bin -> %s" % bak_bin)
+    else:
+        print("respaldo bin ya existe: %s" % bak_bin)
+    if not os.path.exists(bak_png):
+        shutil.copyfile(detail_local, bak_png)
+        print("respaldo PNG -> %s" % bak_png)
+    else:
+        print("respaldo PNG ya existe: %s" % bak_png)
+
+    # ---- leer el PNG y su bbox
+    W, H, bbox, img = png_info(detail_local)
+    if bbox is None:
+        print("ERROR: el _Detail.png es todo transparente (sin contenido)")
+        return 1
+    print("lienzo: %dx%d  bbox contenido: %s (ancho %d, alto %d)"
+          % (W, H, bbox, bbox[2] - bbox[0], bbox[3] - bbox[1]))
+
+    # ---- validar que el bbox trasladado CABE en el lienzo
+    nbbox = (bbox[0] + idx, bbox[1] + idy,
+             bbox[2] + idx, bbox[3] + idy)
+    cabe = (nbbox[0] >= 0 and nbbox[1] >= 0
+            and nbbox[2] <= W and nbbox[3] <= H)
+    if cabe:
+        print("bbox trasladado: %s  CABE en el lienzo %dx%d"
+              % (nbbox, W, H))
+    else:
+        print("AVISO: el bbox trasladado %s NO cabe en el lienzo %dx%d:"
+              % (nbbox, W, H))
+        if nbbox[0] < 0:
+            print("  se sale por la IZQUIERDA %d px" % (-nbbox[0]))
+        if nbbox[2] > W:
+            print("  se sale por la DERECHA %d px" % (nbbox[2] - W))
+        if nbbox[1] < 0:
+            print("  se sale por ARRIBA %d px" % (-nbbox[1]))
+        if nbbox[3] > H:
+            print("  se sale por ABAJO %d px" % (nbbox[3] - H))
+        print("No se escribio nada (no se recorta en silencio).")
+        return 1
+
+    # ---- validar el fx antes de tocarlo
+    f = sel["f"]
+    x1, y1, x2, y2 = f[5], f[6], f[7], f[8]
+    d1x, d1y, d2x = f[9], f[10], f[11]
+    wheelD = f[0]
+    for v, tag in ((x1, "X1"), (x2, "X2"), (y1, "Y1"), (y2, "Y2"),
+                   (d1x, "d1x"), (d1y, "d1y"), (d2x, "d2x"),
+                   (sel["d2y"], "d2y"), (wheelD, "wheelD")):
+        if v != v or v in (float("inf"), float("-inf")):
+            print("ERROR: %s no es un numero valido: %r" % (tag, v))
+            return 1
+    if not x2 > x1:
+        print("ERROR: distancia de ruedas imposible (X2<=X1: %.1f/%.1f)"
+              % (x2, x1))
+        return 1
+    has_d3 = not (sel["d3x"] == 0 and sel["d3y"] == 0)
+
+    # ---- trasladar el fx (MISMA traslacion que el PNG; s=1)
+    fO = sel["fO"]
+    nx1, ny1 = x1 + idx, y1 + idy
+    nx2, ny2 = x2 + idx, y2 + idy
+    # Con s=1 la regla de centros de disco (d+21.5)+t-21.5 se reduce
+    # a d+t: se suma directo. (X1/Y1 es la esquina del neumatico,
+    # no el centro; el centro real es d+21.5, pero con traslacion
+    # pura el centro se mueve lo mismo que d, asi que no hay
+    # correccion que hacer.)
+    nd1x, nd1y = d1x + idx, d1y + idy
+    nd2x, nd2y = d2x + idx, sel["d2y"] + idy
+    nd3x = nd3y = None
+    if has_d3:
+        nd3x, nd3y = sel["d3x"] + idx, sel["d3y"] + idy
+    # El nitro se mueve con el cuerpo (misma traslacion), con clamp
+    # entero del registro (X -400..400, Y -100..300).
+    nnx = clamp(int(round(sel["nx"] + idx)), -400, 400)
+    nny = clamp(int(round(sel["ny"] + idy)), -100, 300)
+    if (nnx, nny) != (sel["nx"] + idx, sel["ny"] + idy):
+        print("AVISO: el nitro quedo fuera de rango y se clampo a "
+              "(%d, %d)" % (nnx, nny))
+
+    print("\n--- antes -> despues (dx=%+d, dy=%+d) ---" % (idx, idy))
+    print("distancia ruedas: %.1f -> %.1f px (sin cambio)"
+          % (x2 - x1, nx2 - nx1))
+    print("X1/Y1: (%.1f, %.1f) -> (%.1f, %.1f)" % (x1, y1, nx1, ny1))
+    print("X2/Y2: (%.1f, %.1f) -> (%.1f, %.1f)" % (x2, y2, nx2, ny2))
+    print("d1: (%.1f, %.1f) -> (%.1f, %.1f)" % (d1x, d1y, nd1x, nd1y))
+    print("d2: (%.1f, %.1f) -> (%.1f, %.1f)"
+          % (d2x, sel["d2y"], nd2x, nd2y))
+    if has_d3:
+        print("d3: (%.1f, %.1f) -> (%.1f, %.1f)"
+              % (sel["d3x"], sel["d3y"], nd3x, nd3y))
+    else:
+        print("d3: (0, 0) sin tercer eje, no se toca")
+    print("wheelD: %.3f (sin cambio, s=1)" % wheelD)
+    print("nitro: (%d, %d) -> (%d, %d) (se mueve con el cuerpo)"
+          % (sel["nx"], sel["ny"], nnx, nny))
+
+    # ---- escribir el fx en el bin (parche en sitio, misma longitud)
+    struct.pack_into("<f", d, fO + 20, nx1)
+    struct.pack_into("<f", d, fO + 24, ny1)
+    struct.pack_into("<f", d, fO + 28, nx2)
+    struct.pack_into("<f", d, fO + 32, ny2)
+    struct.pack_into("<f", d, fO + 36, nd1x)
+    struct.pack_into("<f", d, fO + 40, nd1y)
+    struct.pack_into("<f", d, fO + 44, nd2x)
+    struct.pack_into("<f", d, fO + 48, nd2y)
+    if has_d3:
+        struct.pack_into("<f", d, fO + 52, nd3x)
+        struct.pack_into("<f", d, fO + 56, nd3y)
+    struct.pack_into("<ii", d, sel["nitro_off"], nnx, nny)
+    # verificar que el bin sigue recorriendo limpio tras el parche
+    try:
+        recs2 = parse_extra(d)
+    except ValueError as e:
+        print("ERROR: el bin parcheado no recorre limpio: %s" % e)
+        print("no se subio nada.")
+        return 1
+    assert len(recs2) == len(recs) and len(d) == os.path.getsize(bin_local)
+
+    # ---- trasladar el PNG (mismo lienzo, contenido + (dx, dy))
+    out_img = move_png(img, idx, idy)
+    out_png = os.path.join(work, "%s_Detail_movido.png" % sel["name"])
+    out_img.save(out_png)
+    w2, h2, bbox2, _ = png_info(out_png)
+    print("PNG: lienzo %dx%d (sin cambio)  bbox nuevo: %s (ancho %d)"
+          % (w2, h2, bbox2, bbox2[2] - bbox2[0]))
+    if bbox2 != nbbox:
+        print("AVISO: el bbox medido %s difiere del esperado %s"
+              % (bbox2, nbbox))
+
+    # ---- subir bin + PNG (atomico via .tmp + mv)
+    bin_new = os.path.join(work, "cars_extra.bin.nuevo")
+    open(bin_new, "wb").write(d)
+    if not phone.push_tmp_mv(bin_new, BIN_REMOTE):
+        return 1
+    print("bin subido: %s" % BIN_REMOTE)
+    if not phone.push_tmp_mv(out_png, detail_remote):
+        return 1
+    print("PNG subido: %s" % detail_remote)
+
+    print("\nLISTO. %s movido (%+d, %+d) px de lienzo."
+          % (sel["name"], idx, idy))
+    print("Ahora: cierra el juego POR COMPLETO (quitalo de recientes),")
+    print("vuelve a abrirlo y mira el %s en el garage o en carrera."
+          % sel["name"])
+    print("Si BAJO: la traslacion dentro del lienzo SI mueve el auto.")
+    print("Si NO bajo: el juego re-centra por bbox y hay que resolver")
+    print("el desfase vertical de otra forma.")
+    print("Para deshacer: python3 trabajo/mover_auto.txt --restaurar %s"
+          % sel["name"])
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

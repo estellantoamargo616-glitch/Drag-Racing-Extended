@@ -1,0 +1,106 @@
+# Script para Blender 5.2: importa los tres Spyker C8 completos con texturas.
+# Como le hicimos con el VUHL: corre en segundo plano y deja un .blend por auto,
+# listo para abrir en Blender sin instalar nada a mano.
+# Uso (en la terminal, desde trabajo/):
+#   ./blender-5.2.0-linux-x64/blender --background --python ver_spyker_3d.txt
+# Al terminar abre en Blender: Spyker_C8_Laviolette.blend (calle),
+# Spyker_C8_Laviolette_GT2.blend (GT2) y Spyker_C8_Aileron.blend (Aileron 2009).
+import bpy, sys, os, zipfile, shutil
+
+TRABAJO = os.path.expanduser("~/4-proyecto drag racing/trabajo")
+MODELOS = os.path.join(TRABAJO, "modelos_spyker")
+ADDON_ZIP = os.path.join(TRABAJO, "kn5-blender-tools-v2.0.3.zip")
+ADDON_DIR = os.path.join(TRABAJO, "kn5_addon")
+
+print("Blender:", bpy.app.version_string)
+
+# 1. El complemento KN5 Tools ya debe estar instalado y activado
+# (blender --command extension install -s -e kn5_blender_tools).
+# Si el operador de importacion ya existe, no hace falta nada mas.
+if hasattr(bpy.ops.import_scene, "assetto_corsa_car"):
+    print("Complemento KN5 ya activo (operador assetto_corsa_car disponible)")
+else:
+    print("Operador KN5 no activo, intento con el zip...")
+    if not os.path.isdir(os.path.join(ADDON_DIR, "kn5_blender_tools")):
+        print("Extrayendo complemento...")
+        tmp = os.path.join(TRABAJO, "_kn5tmp")
+        if os.path.isdir(tmp):
+            shutil.rmtree(tmp)
+        os.makedirs(tmp)
+        with zipfile.ZipFile(ADDON_ZIP) as z:
+            z.extractall(tmp)
+        dest = os.path.join(ADDON_DIR, "kn5_blender_tools")
+        os.makedirs(dest, exist_ok=True)
+        for f in os.listdir(tmp):
+            shutil.move(os.path.join(tmp, f), os.path.join(dest, f))
+        shutil.rmtree(tmp)
+        print("Complemento extraido en", dest)
+
+    # 2. Registrar el complemento directamente (sin pasar por la ventana de extensiones)
+    sys.path.insert(0, ADDON_DIR)
+    try:
+        import kn5_blender_tools
+        kn5_blender_tools.register()
+        print("Complemento KN5 registrado OK")
+    except Exception as e:
+        print("ERROR registrando complemento:", type(e).__name__, e)
+        raise
+
+def limpiar_escena():
+    # Borrar todo para importar el siguiente auto limpio.
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.ops.object.delete(use_global=False)
+    for coll in (bpy.data.meshes, bpy.data.materials, bpy.data.images,
+                 bpy.data.cameras, bpy.data.lights):
+        for x in list(coll):
+            try:
+                coll.remove(x)
+            except Exception:
+                pass
+
+def importar_auto(car_dir, kn5_name, blend_out):
+    print("===", car_dir, "===")
+    try:
+        result = bpy.ops.import_scene.assetto_corsa_car(directory=car_dir)
+        print("Import carpeta auto:", result)
+    except Exception as e:
+        print("Import carpeta fallo:", type(e).__name__, e, "-> intento solo el .kn5")
+        kn5_path = os.path.join(car_dir, kn5_name)
+        result = bpy.ops.import_scene.assetto_corsa_kn5(
+            filepath=kn5_path, import_textures=True, import_materials=True)
+        print("Import .kn5:", result)
+    n_mesh = sum(1 for o in bpy.context.scene.objects if o.type == 'MESH')
+    print("Objetos:", len(bpy.context.scene.objects), "| meshes:", n_mesh)
+    n_tex = 0
+    for m in bpy.data.materials:
+        if m.use_nodes:
+            for node in m.node_tree.nodes:
+                if node.type == 'TEX_IMAGE' and node.image is not None:
+                    n_tex += 1
+                    break
+    print("Materiales con textura:", n_tex, "de", len(bpy.data.materials))
+    print("Imagenes cargadas:", len(bpy.data.images))
+    bpy.ops.wm.save_as_mainfile(filepath=blend_out)
+    print("LISTO:", blend_out)
+
+# 3. Laviolette calle -> Spyker_C8_Laviolette.blend
+importar_auto(
+    os.path.join(MODELOS, "ktyu_c8_lav_s1"),
+    "ktyu_spyker_c8_laviolette_s1.kn5",
+    os.path.join(TRABAJO, "Spyker_C8_Laviolette.blend"))
+
+# 4. GT2 -> Spyker_C8_Laviolette_GT2.blend
+limpiar_escena()
+importar_auto(
+    os.path.join(MODELOS, "ts_spyker_c8_laviolette_gt2r"),
+    "ts_Spyker_C8_Laviolette_GT2R.kn5",
+    os.path.join(TRABAJO, "Spyker_C8_Laviolette_GT2.blend"))
+
+# 5. Aileron 2009 (Diamond Black) -> Spyker_C8_Aileron.blend
+limpiar_escena()
+importar_auto(
+    os.path.join(MODELOS, "spyker_c8_2009_diamond_black"),
+    "spyker_c8_2009_diamond_black.kn5",
+    os.path.join(TRABAJO, "Spyker_C8_Aileron.blend"))
+
+print("LISTO TODO. Abre en Blender los tres .blend de trabajo/.")

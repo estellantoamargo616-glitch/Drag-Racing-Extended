@@ -1,0 +1,920 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SUB-LOGO EN EL GENERADOR (7 dic 2026). Idea de Melissa: poder
+anadirle un sub-logo a un auto al CREARLO, y que los sub-logos
+que ya tenemos aparezcan como opciones, como ya lo hace la lista
+de logos principal.
+
+QUE HACE ESTE INSTALADOR (3 cosas):
+  1) Reinstala SubLogo.java ACTUALIZADO (7 dic): para entradas
+     EXTERNAS del mapa, imageFor ahora tambien comprueba la imagen
+     HORNEADA en el APK (assets/graphics/logos/<sub>.png, via
+     AssetManager.list, cacheado), ademas de /sdcard/addlogo/ y
+     del dir de la app. Asi un creado puede elegir un sub-logo ya
+     horneado (RAM, Corvette...) sin copiarlo fuera del APK, y un
+     sub-logo nuevo (Top Secret, solo en /sdcard/addlogo/) se
+     sigue encontrando por la ruta externa. Las raices externas se
+     miran primero. La entrada horneada sigue siendo de confianza.
+     (Si corres el viejo instalar_sublogo.txt despues de este,
+     OJO: ese instalador incrusta el SubLogo VIEJO (sin el chequeo
+     de assets) y lo reinstalaria; hay que sincronizarlo o no
+     correrlo despues de este. Este instalador deja constancia.)
+  2) Instala la clase nueva com.mod.SubLogoPicker (Java, patron
+     TractionPicker/CurvePicker: compila con android.jar + un stub
+     de CarForm solo para compilar, que NO se instala):
+       - addRow(act, root): construye la fila "Sub-logo:" + boton
+         "Elegir sub-logo..." y la cuelga en el formulario.
+       - listOptions(act): "Ninguno" + los 14 horneados (valores
+         del mapa horneado assets/sublogos.txt, leidos en tiempo
+         de ejecucion) + los basenames de PNG/JPG en
+         /sdcard/addlogo/ (y dir de la app) que no esten ya.
+       - selected (estatico, null = ninguno): lo pone el picker,
+         lo resetea addRow al abrir el formulario, lo lee
+         CarCreator.create tras crear el auto.
+       - writeMap(carName, sub): escribe/actualiza la linea
+         <nombreInterno>=<sublogo> en /sdcard/addcars/sublogos.txt
+         (o la borra si sub es vacio). Nunca lanza.
+       - PROCESADO (7 dic, confirmación de Melissa: como los
+         principales): al elegir un sub-logo EXTERNO (de
+         /sdcard/addlogo/, p. ej. el Top Secret, sin procesar),
+         processExternal lo procesa ANTES de guardar la
+         selección con CarForm.processLogo (la misma fórmula del
+         picker de logos principal: removeBg tol 30 + encajar
+         en 140x100, sin ampliar; el resultado va a
+         /sdcard/addlogo/<nombre>.png y el original se respalda
+         la primera vez en <nombre>.png.antes_sublogo). Los
+         HORNEADOS no se procesan (ya están en 140x100). Como
+         processLogo no detecta que quede en blanco, el
+         resultado se verifica (isBlankPng): si quedó en blanco
+         se restaura el respaldo (o se borra el blanco si no
+         había destino previo), NO se guarda la selección y se
+         avisa con toast. Si processLogo devuelve error, tampoco
+         se guarda la selección. Nada de esto rompe el generador.
+     Sin clases internas anonimas: javac produce UNA sola clase.
+     El instalador verifica que el CarForm VIVO tenga
+     processLogo(String, String) (pre-vuelo) y que el picker
+     instalado traiga el procesado (isBlankPng): si se instaló
+     el picker VIEJO (sin procesado), re-correr este instalador
+     lo actualiza.
+  3) Dos parches smali (pre-vuelo estricto, abortan limpio si las
+     anclas no cuadran; respaldos .antes_sublogo_gen):
+     (a) CarForm.show(): tras el boton "Elegir logo..." (ancla:
+         new-instance CarForm$2 + su <init> + setOnClickListener),
+         UNA linea: SubLogoPicker.addRow(act, root). No se toca
+         CarForm$5 (su constructor de 29 parametros queda intacto:
+         la seleccion viaja por el estatico `selected`).
+     (b) CarCreator.create (el overload terminal, el que llama a
+         CarBuilder.build): en su return de exito (el unico
+         return-object de un registro puesto a null), si hay
+         sub-logo seleccionado, SubLogoPicker.writeMap(p3, selected)
+         y resetea selected a null. p3 es el nombre interno (se
+         verifica que es el que se valida con [A-Za-z0-9_]{3,40}).
+         La escritura va TRAS crear, no antes: el nombre interno
+         solo es definitivo cuando el auto existe.
+         v2 (7 dic 08:02): el hook usaba `invoke-static {p3, v23}`
+         y smali lo rechazo (p3 es v27 con .locals 24; el invoke
+         sin /range solo admite v0-v15). Ahora usa
+         `invoke-static/range {v23..v24}` (v23=carName desde p3,
+         v24=selected, p0 muerto antes del return). Si el hook
+         ROTO ya quedo instalado, este instalador lo detecta,
+         restaura CarCreator.smali desde el respaldo
+         .antes_sublogo_gen y lo vuelve a parchear bien.
+
+POR QUE NO SE REUSA CarForm$2 PARA EL PICKER: el picker de logos
+(CarForm$2, v11/CarForm.java:155-168) SOLO lista archivos de
+/sdcard/addlogo/ (nunca mira cars.bin ni los assets). Los 14
+sub-logos horneados viven en el APK, no en /sdcard/addlogo/, asi
+que con ese picker no aparecerian. El SubLogoPicker lista las
+dos fuentes (mapa horneado + addlogo) y por eso es una clase
+nueva. El picker de logos principal NO se toca.
+
+REQUISITOS (pre-vuelo):
+  - trabajo/SubLogo.java (ACTUALIZADO 7 dic, con bakedLogoExists)
+    y trabajo/SubLogoPicker.java (este instalador NO los incrusta:
+    hay que descargarlos a trabajo/; si el SubLogo.java es el
+    viejo, el pre-vuelo aborta y lo dice).
+  - ~/Android/platforms/android-34/android.jar (para el picker).
+  - La base del sub-logo YA instalada (instalar_sublogo.txt):
+    assets/sublogos.txt con los 14 valores y los 14 PNG horneados
+    (si falta, aborta y pide correr primero instalar_sublogo.txt).
+  - CarForm.smali y CarCreator.smali vivos con las anclas.
+
+Idempotente: si la fila YA esta (addRow en show()), si el hook YA
+esta (writeMap en create) y las clases YA estan instaladas, lo
+dice y no hace nada. Si las anclas no cuadran, aborta limpio sin
+cambiar nada. Respaldos .antes_sublogo_gen (no se sobrescriben).
+
+Uso (desde la raiz del proyecto):
+  python3 trabajo/instalar_sublogo_generador.txt
+Despues:
+  bash trabajo/construir-totalfix.txt && adb install -r Drag_racing_totalfix.apk
+
+Verificar en juego:
+  - Al crear un auto, el formulario muestra la fila "Sub-logo:"
+    con el boton "Elegir sub-logo..." tras la fila de Logo.
+  - El dialogo lista: Ninguno, RAM, Corvette, Mustang, Shelby,
+    SVT, Viper, SRT, Nismo, AMG, Bowler, Brabus, Hamann,
+    NovitecRosso, 9FF, y (si esta en /sdcard/addlogo/) Top Secret
+    Logo (el Top Secret reservado).
+  - Crear un auto con sub-logo horneado (p. ej. RAM): en el
+    concesionario muestra el logo RAM (no el de su marca), y la
+    linea aparece en /sdcard/addcars/sublogos.txt.
+  - Crear un auto con Top Secret: muestra el Top Secret (la imagen
+    esta en /sdcard/addlogo/; no se horneo nada). Al elegirlo, el
+    picker lo PROCESA con la fórmula del generador (removeBg +
+    140x100) y guarda el procesado en /sdcard/addlogo/Top Secret
+    Logo.png, con respaldo del original en "Top Secret Logo.png
+    .antes_sublogo" la primera vez; si quedara en blanco, avisa
+    con toast y no guarda la selección.
+  - Crear un auto con "Ninguno": muestra el logo de su marca y
+    NO se escribe linea en el mapa.
+  - Un segundo auto creado despues, sin tocar el sub-logo, NO
+    hereda el sub-logo del anterior (selected se resetea).
+  - Los 17 originales con sub-logo siguen igual (el mapa horneado
+    no se toca).
+"""
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+MARK = "sublogo_gen"
+BAK = ".antes_sublogo_gen"
+JAVA_SUBLOGO = "trabajo/SubLogo.java"
+JAVA_PICKER = "trabajo/SubLogoPicker.java"
+CLASES5_MOD = "dec_totalfix/smali_classes5/com/mod"
+ASSETS = "dec_totalfix/assets"
+MAP_PATH = os.path.join(ASSETS, "sublogos.txt")
+LOGOS_DIR = os.path.join(ASSETS, "graphics/logos")
+
+ADDROW = ("Lcom/mod/SubLogoPicker;->addRow(Landroid/app/Activity;"
+          "Landroid/widget/LinearLayout;)V")
+WRITEMAP = ("Lcom/mod/SubLogoPicker;->writeMap(Ljava/lang/String;"
+            "Ljava/lang/String;)V")
+SELECTED = "Lcom/mod/SubLogoPicker;->selected:Ljava/lang/String;"
+
+# Los 14 sub-logos horneados (valores del mapa horneado).
+HORNEADOS = ["RAM", "Corvette", "Mustang", "Shelby", "SVT", "Viper",
+             "SRT", "Nismo", "AMG", "Bowler", "Brabus", "Hamann",
+             "NovitecRosso", "9FF"]
+
+STUB_CARFORM = """package com.mod;
+
+import android.app.Activity;
+import android.widget.TextView;
+
+// Stub SOLO para compilar SubLogoPicker.java (patron
+// TractionPicker/CurvePicker). NO se instala: el CarForm real
+// ya esta en smali_classes5. Las firmas deben coincidir con el
+// CarForm vivo (label, toast y processLogo estaticos).
+public class CarForm {
+    static TextView label(Activity act, String s) { return null; }
+    static void toast(Activity act, String s) {}
+    static String processLogo(String src, String name) { return null; }
+}
+"""
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def backup(p, suffix):
+    b = p + suffix
+    if not os.path.exists(b):
+        shutil.copy2(p, b)
+        print("  respaldo:", b)
+    return b
+
+
+def fail(msg):
+    print("ERROR:", msg)
+    print("  (no se cambio nada en este paso; lo ya hecho queda)")
+    sys.exit(1)
+
+
+def run(cmd, name):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print("ERROR en %s:" % name)
+        print(r.stdout)
+        print(r.stderr)
+        sys.exit(1)
+    return r
+
+
+def localizar(rel):
+    """Busca un .smali en dec_totalfix/smali_classes*/...; exige 1."""
+    hits = sorted(glob.glob(os.path.join("dec_totalfix",
+                                         "smali_classes*", rel)))
+    if not hits:
+        fail("no se hallo dec_totalfix/smali_classes*/%s" % rel)
+    if len(hits) != 1:
+        fail("dec_totalfix/smali_classes*/%s aparece %d veces: %s"
+             % (rel, len(hits), ", ".join(hits)))
+    return hits[0]
+
+
+def contar(texto, aguja, que, exacto=None):
+    n = texto.count(aguja)
+    if exacto is not None and n != exacto:
+        fail("ancla %s: aparece %d veces (se esperaba %d)"
+             % (que, n, exacto))
+    if n == 0:
+        fail("ancla %s: no aparece (el archivo no es el esperado?)"
+             % que)
+    return n
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo: CarForm.show() (la fila del sub-logo)
+# ------------------------------------------------------------------
+RE_METHOD_SHOW = re.compile(
+    r"^\.method public static show\(Landroid/app/Activity;"
+    r"Ljava/lang/String;DDDDII\)V\s*$", re.M)
+RE_LOCALS = re.compile(r"^(\s*)\.locals (\d+)\s*$", re.M)
+RE_NEW_CARFORM2 = re.compile(
+    r"^\s*new-instance (\w+), Lcom/mod/CarForm\$2;\s*$", re.M)
+RE_INIT_CARFORM2 = re.compile(
+    r"^\s*invoke-direct \{([^}]+)\}, "
+    r"Lcom/mod/CarForm\$2;-><init>\(Landroid/app/Activity;"
+    r"\[Ljava/lang/String;Landroid/widget/Button;\)V\s*$", re.M)
+RE_SET_ONCLICK = re.compile(
+    r"^\s*invoke-virtual \{(\w+), (\w+)\}, "
+    r"Landroid/widget/Button;->setOnClickListener\("
+    r"Landroid/view/View\$OnClickListener;\)V\s*$", re.M)
+RE_ADDVIEW2 = re.compile(
+    r"^\s*invoke-virtual \{(\w+), (\w+), (\w+)\}, "
+    r"Landroid/widget/LinearLayout;->addView\(Landroid/view/View;"
+    r"Landroid/view/ViewGroup\$LayoutParams;\)V\s*$", re.M)
+RE_ADDVIEW1 = re.compile(
+    r"^\s*invoke-virtual \{(\w+), (\w+)\}, "
+    r"Landroid/widget/LinearLayout;->addView\(Landroid/view/View;\)V\s*$",
+    re.M)
+# Destinos de asignacion (para comprobar que un registro no se
+# reasigna entre el ancla y el punto de insercion).
+RE_DEST = re.compile(
+    r"^\s*(?:move(?:-object|-wide|-result)?(?:/from16)?|const(?:/\d+)?"
+    r"|new-instance|new-array|iget(?:-object|-boolean|-byte|-char"
+    r"|-short|-wide)?|check-cast|array-length|instance-of)"
+    r"\s+(\w+)\b")
+
+
+def metodo_rango(lineas, ini_re):
+    """(ini, fin) en lineas del metodo cuyo .method casa con ini_re."""
+    ini = None
+    for i, ln in enumerate(lineas):
+        if ini_re.match(ln):
+            ini = i
+            break
+    if ini is None:
+        return None, None
+    fin = None
+    for i in range(ini + 1, len(lineas)):
+        if lineas[i].startswith(".end method"):
+            fin = i
+            break
+    return ini, fin
+
+
+def pre_vuelo_carform(ruta):
+    """Anclas de show(): CarForm$2 + act + root. Devuelve el dict
+    para el parche, o None si ya esta parcheado (idempotencia)."""
+    src = read(ruta)
+    print("== Pre-vuelo: CarForm.show() (%s) ==" % ruta)
+    if ADDROW in src:
+        n = src.count(ADDROW)
+        if n != 1:
+            fail("CarForm: SubLogoPicker.addRow aparece %d veces "
+                 "(se esperaba 0 o 1)" % n)
+        print("  ya parcheado (addRow presente 1 vez)")
+        return None
+    lineas = src.splitlines()
+    ini, fin = metodo_rango(lineas, RE_METHOD_SHOW)
+    if ini is None or fin is None:
+        fail("CarForm: no se hallo show(Activity, String, DDDDII)")
+    m_new = None
+    i_new = None
+    for i in range(ini, fin):
+        if RE_NEW_CARFORM2.match(lineas[i]):
+            i_new = i
+            break
+    if i_new is None:
+        fail("CarForm.show: no hay new-instance CarForm$2 "
+             "(¿cambio la fila de Logo?)")
+    # El <init> siguiente: {inst, act, logoPath, button}.
+    i_init = None
+    act_reg = None
+    for i in range(i_new, fin):
+        m = RE_INIT_CARFORM2.match(lineas[i])
+        if m:
+            regs = [r.strip() for r in m.group(1).split(",")]
+            if len(regs) != 4:
+                fail("CarForm$2 <init> con %d registros "
+                     "(se esperaban 4)" % len(regs))
+            act_reg = regs[1]
+            i_init = i
+            break
+    if i_init is None or act_reg is None:
+        fail("CarForm.show: no se hallo CarForm$2.<init> tras el "
+             "new-instance")
+    # El setOnClickListener siguiente: punto de insercion (despues).
+    i_click = None
+    for i in range(i_init, fin):
+        if RE_SET_ONCLICK.match(lineas[i]):
+            i_click = i
+            break
+    if i_click is None:
+        fail("CarForm.show: no se hallo setOnClickListener del "
+             "boton de logo tras CarForm$2")
+    # root: el addView 2-args anterior (el de newBrandBox).
+    root_reg = None
+    i_add = None
+    for i in range(i_click, ini, -1):
+        m = RE_ADDVIEW2.match(lineas[i])
+        if m:
+            root_reg = m.group(1)
+            i_add = i
+            break
+    if root_reg is None:
+        fail("CarForm.show: no se hallo el addView de la fila de "
+             "Logo (root)")
+    # Confirmacion: el siguiente addView 1-arg tras el ancla usa
+    # el mismo root (el label "Tipo de vehiculo" en la referencia).
+    for i in range(i_click, fin):
+        m = RE_ADDVIEW1.match(lineas[i])
+        if m:
+            if m.group(1) != root_reg:
+                fail("CarForm.show: el root del addView anterior "
+                     "(%s) no coincide con el del siguiente (%s)"
+                     % (root_reg, m.group(1)))
+            break
+    # Ni act ni root se reasignan entre el addView y la insercion.
+    for i in range(i_add, i_click + 1):
+        m = RE_DEST.match(lineas[i])
+        if m and m.group(1) in (act_reg, root_reg):
+            fail("CarForm.show: el registro %s se reasigna en la "
+                 "linea %d (%s); abortar, revisar a mano"
+                 % (m.group(1), i + 1, lineas[i].strip()))
+    print("  OK [show(Activity,String,DDDDII), CarForm$2 presente, "
+          "act=%s root=%s, insercion tras linea %d]"
+          % (act_reg, root_reg, i_click + 1))
+    return {"ruta": ruta, "ini": ini, "fin": fin, "i_click": i_click,
+            "act": act_reg, "root": root_reg}
+
+
+def pre_vuelo_processlogo(ruta):
+    """El picker nuevo llama a CarForm.processLogo (la fórmula
+    del generador) para procesar un sub-logo externo al elegirlo.
+    Se verifica que el metodo exista en el CarForm VIVO con la
+    firma esperada; si no, aborta (el picker no debe llamar a
+    un metodo que no existe). Corre siempre, aunque los parches
+    ya esten aplicados (el picker se puede reinstalar)."""
+    src = read(ruta)
+    print("== Pre-vuelo: CarForm.processLogo (%s) ==" % ruta)
+    sig = (".method static processLogo(Ljava/lang/String;"
+           "Ljava/lang/String;)Ljava/lang/String;")
+    if sig not in src:
+        fail("CarForm: no se hallo processLogo(String, String) "
+             "(¿cambio el procesado del logo principal? Revisar "
+             "el CarForm vivo antes de instalar el picker con "
+             "procesado)")
+    print("  OK [processLogo(String, String) presente]")
+
+
+def parchear_carform(info):
+    """Inserta UNA linea tras el setOnClickListener del boton de
+    logo: SubLogoPicker.addRow(act, root)."""
+    ruta = info["ruta"]
+    src = read(ruta)
+    if ADDROW in src:
+        print("  CarForm.show: ya parcheado, no se toca")
+        return False
+    lineas = src.splitlines()
+    i = info["i_click"]
+    if not RE_SET_ONCLICK.match(lineas[i]):
+        fail("CarForm.show: el setOnClickListener cambio antes de "
+             "parchear")
+    parche = [
+        "",
+        "    # sublogo (generador): fila \"Sub-logo:\" + boton",
+        "    # \"Elegir sub-logo...\" tras la fila de Logo",
+        "    invoke-static {%s, %s}, %s" % (info["act"],
+                                            info["root"], ADDROW),
+    ]
+    lineas[i + 1:i + 1] = parche
+    nuevo = "\n".join(lineas) + "\n"
+    if nuevo.count(ADDROW) != 1:
+        fail("CarForm.show: verificacion: addRow quedo %d veces"
+             % nuevo.count(ADDROW))
+    backup(ruta, BAK)
+    write(ruta, nuevo)
+    print("  OK [CarForm.show: addRow(%s, %s) tras el boton de logo]"
+          % (info["act"], info["root"]))
+    return True
+
+
+# ------------------------------------------------------------------
+# Pre-vuelo: CarCreator.create (el hook de escritura del mapa)
+# ------------------------------------------------------------------
+RE_METHOD_CREATE = re.compile(r"^\.method .* create\(.*\)Ljava/lang/String;\s*$", re.M)
+RE_BUILD_CALL = "Lcom/mod/CarBuilder;->build("
+RE_RETURN_OBJ = re.compile(r"^\s*return-object (\w+)\s*$")
+RE_CONST_ZERO = re.compile(r"^\s*const(?:/4|/16)? (\w+), 0x0\s*$")
+RE_NAME_CHECK = re.compile(
+    r"^\s*move-object/from16 (\w+), p3\s*$")
+RE_MATCHES = re.compile(
+    r"^\s*invoke-virtual \{(\w+), (\w+)\}, "
+    r"Ljava/lang/String;->matches\(Ljava/lang/String;\)Z\s*$")
+
+
+def metodo_rango_todos(lineas, ini_re):
+    """Lista de (ini, fin) de los metodos que casan con ini_re."""
+    out = []
+    i = 0
+    while i < len(lineas):
+        if ini_re.match(lineas[i]):
+            ini = i
+            fin = None
+            for j in range(ini + 1, len(lineas)):
+                if lineas[j].startswith(".end method"):
+                    fin = j
+                    break
+            if fin is not None:
+                out.append((ini, fin))
+                i = fin + 1
+                continue
+        i += 1
+    return out
+
+
+def destinos_asignados(lineas, ini, fin):
+    """Registros que se asignan en [ini, fin] (destinos de
+    move/const/new-instance/move-result/iget/check-cast/...)."""
+    dests = {}
+    for i in range(ini, fin + 1):
+        m = RE_DEST.match(lineas[i])
+        if m:
+            dests.setdefault(m.group(1), []).append(i)
+    return dests
+
+
+def pre_vuelo_carcreator(ruta):
+    """Anclas del overload terminal de create (el que llama a
+    CarBuilder.build): return de exito (registro puesto a null),
+    p3 = nombre interno, .locals para el registro nuevo."""
+    src = read(ruta)
+    print("== Pre-vuelo: CarCreator.create (%s) ==" % ruta)
+    if WRITEMAP in src:
+        n = src.count(WRITEMAP)
+        if n != 1:
+            fail("CarCreator: SubLogoPicker.writeMap aparece %d "
+                 "veces (se esperaba 0 o 1)" % n)
+        # ¿Hook fijo (/range) o roto (invoke-static sin /range)?
+        # El roto usa {p3, v23} y smali lo rechaza (p3 es v27,
+        # fuera de v0-v15). Si esta roto, se restaura el respaldo
+        # y se vuelve a parchear con el hook fijo.
+        fijo = any("invoke-static/range" in l and WRITEMAP in l
+                   for l in src.splitlines())
+        if fijo:
+            print("  ya parcheado (writeMap presente 1 vez)")
+            return None
+        print("  AVISO: hook roto detectado (invoke-static sin "
+              "/range); se repara desde el respaldo")
+        bak = ruta + BAK
+        if not os.path.exists(bak):
+            fail("CarCreator: hook roto y no existe el respaldo %s; "
+                 "restaura CarCreator.smali a mano" % bak)
+        shutil.copy2(bak, ruta)
+        print("  restaurado desde %s" % bak)
+        src = read(ruta)
+        if WRITEMAP in src:
+            fail("CarCreator: el respaldo tambien trae el hook "
+                 "(respaldo contaminado); revisa a mano")
+    lineas = src.splitlines()
+    metodos = metodo_rango_todos(lineas, RE_METHOD_CREATE)
+    if not metodos:
+        fail("CarCreator: no se hallo ningun create(...)")
+    terminal = None
+    for ini, fin in metodos:
+        if any(RE_BUILD_CALL in lineas[i]
+               for i in range(ini, fin + 1)):
+            if terminal is not None:
+                fail("CarCreator: hay mas de un create con "
+                     "CarBuilder.build (¿cual es el terminal?)")
+            terminal = (ini, fin)
+    if terminal is None:
+        fail("CarCreator: ningun create llama a CarBuilder.build")
+    ini, fin = terminal
+    # p3 es el nombre interno: se valida con [A-Za-z0-9_]{3,40}.
+    nombre_reg = None
+    for i in range(ini, fin):
+        m = RE_NAME_CHECK.match(lineas[i])
+        if m:
+            nombre_reg = m.group(1)
+            break
+    if nombre_reg is None:
+        fail("CarCreator.create: no se hallo move-object/from16 "
+             "vX, p3 (el nombre interno)")
+    ok_match = False
+    for i in range(ini, fin):
+        m = RE_MATCHES.match(lineas[i])
+        if m and m.group(1) == nombre_reg:
+            ok_match = True
+            break
+    if not ok_match:
+        fail("CarCreator.create: p3 no se valida con matches() "
+             "(¿p3 no es el nombre interno?)")
+    # Return de exito: el unico return-object de un registro que
+    # solo se asigna a null (const 0x0) en todo el metodo.
+    dests = destinos_asignados(lineas, ini, fin)
+    i_ret = None
+    ret_reg = None
+    for i in range(ini, fin + 1):
+        m = RE_RETURN_OBJ.match(lineas[i])
+        if not m:
+            continue
+        v = m.group(1)
+        # ¿v solo se asigna a null?
+        asig = dests.get(v, [])
+        es_null = True
+        for j in asig:
+            if not RE_CONST_ZERO.match(lineas[j]):
+                es_null = False
+                break
+        if es_null and len(asig) >= 1:
+            if i_ret is not None:
+                fail("CarCreator.create: hay mas de un return de "
+                     "exito (lineas %d y %d)" % (i_ret + 1, i + 1))
+            i_ret = i
+            ret_reg = v
+    if i_ret is None:
+        fail("CarCreator.create: no se hallo el return de exito "
+             "(return-object de un registro puesto a null)")
+    # .locals y escaneo del area de parametros (para subirlo en 1).
+    m_loc = None
+    for i in range(ini, fin + 1):
+        m = RE_LOCALS.match(lineas[i])
+        if m:
+            m_loc = (i, int(m.group(2)))
+            break
+    if m_loc is None:
+        fail("CarCreator.create: el metodo no usa .locals "
+             "(usa .registers?) - abortar, revisar a mano")
+    i_loc, nlocals = m_loc
+    for i in range(ini, fin + 1):
+        for mm in re.finditer(r"\bv(\d+)\b", lineas[i]):
+            if int(mm.group(1)) >= nlocals:
+                fail("CarCreator.create: la linea %d referencia "
+                     "v%s (area de parametros); subir .locals no "
+                     "es seguro - abortar, revisar a mano"
+                     % (i + 1, mm.group(1)))
+    # La etiqueta del hook no debe existir ya.
+    etiqueta = "sublogo_skip_gen"
+    n = 0
+    while any(lineas[i].strip() == ":" + etiqueta
+              for i in range(ini, fin + 1)):
+        n += 1
+        etiqueta = "sublogo_skip_gen%d" % n
+    print("  OK [create terminal (lineas %d-%d), exito: return %s "
+          "en linea %d, nombre=p3, .locals %d -> %d]"
+          % (ini + 1, fin + 1, ret_reg, i_ret + 1,
+             nlocals, nlocals + 1))
+    return {"ruta": ruta, "ini": ini, "fin": fin, "i_ret": i_ret,
+            "ret_reg": ret_reg, "nlocals": nlocals,
+            "i_loc": i_loc, "etiqueta": etiqueta}
+
+
+def parchear_carcreator(info):
+    """Sube .locals en 1 e inserta el hook antes del return de
+    exito: si hay sub-logo seleccionado, writeMap(p3, selected)
+    y resetea selected a null."""
+    ruta = info["ruta"]
+    src = read(ruta)
+    if WRITEMAP in src:
+        print("  CarCreator.create: ya parcheado, no se toca")
+        return False
+    lineas = src.splitlines()
+    ini, fin = info["ini"], info["fin"]
+    nlocals = info["nlocals"]
+    nuevo_reg = "v%d" % nlocals
+    # 1) Subir .locals dentro de este metodo.
+    i_loc = info["i_loc"]
+    m = RE_LOCALS.match(lineas[i_loc])
+    if not m:
+        fail("CarCreator.create: .locals desaparecio antes de "
+             "parchear")
+    lineas[i_loc] = "%s.locals %d" % (m.group(1), nlocals + 1)
+    # 2) Re-localizar el return de exito (las lineas no se
+    # movieron, solo cambio el numero de .locals).
+    i_ret = info["i_ret"]
+    m = RE_RETURN_OBJ.match(lineas[i_ret])
+    if not m or m.group(1) != info["ret_reg"]:
+        fail("CarCreator.create: el return de exito cambio antes "
+             "de parchear")
+    parche = [
+        "",
+        "    # sublogo (generador): si se eligio sub-logo, escribir",
+        "    # <nombreInterno>=<sublogo> en /sdcard/addcars/sublogos.txt",
+        "    # NOTA: invoke-static/range porque p3 es v27 (.locals 24)",
+        "    # y el invoke sin /range solo admite v0-v15. v23 es el",
+        "    # local nuevo (carName) y v24 es p0 (muerto antes del",
+        "    # return); el rango {v23..v24} pasa (carName, sub).",
+        "    # Ademas: move-object/from16 y const/16 porque v23/v24",
+        "    # superan v15 (const/4 y move-object solo admiten v0-v15).",
+        "    sget-object v24, %s" % SELECTED,
+        "",
+        "    if-eqz v24, :%s" % info["etiqueta"],
+        "",
+        "    move-object/from16 %s, p3" % nuevo_reg,
+        "",
+        "    invoke-static/range {%s .. v24}, %s"
+        % (nuevo_reg, WRITEMAP),
+        "",
+        "    const/16 v24, 0x0",
+        "",
+        "    sput-object v24, %s" % SELECTED,
+        "",
+        "    :%s" % info["etiqueta"],
+    ]
+    lineas[i_ret:i_ret] = parche
+    nuevo = "\n".join(lineas) + "\n"
+    if nuevo.count(WRITEMAP) != 1:
+        fail("CarCreator.create: verificacion: writeMap quedo %d "
+             "veces" % nuevo.count(WRITEMAP))
+    backup(ruta, BAK)
+    write(ruta, nuevo)
+    print("  OK [CarCreator.create: .locals %d -> %d, hook writeMap "
+          "(p3, %s) antes del return de exito]" % (nlocals,
+          nlocals + 1, nuevo_reg))
+    return True
+
+
+# ------------------------------------------------------------------
+# Compilar e instalar SubLogo.java + SubLogoPicker.java
+# ------------------------------------------------------------------
+def pre_vuelo_general():
+    print("== Pre-vuelo general ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    if not os.path.isfile(android_jar):
+        fail("no esta %s (hace falta para compilar el picker)"
+             % android_jar)
+    print("  OK [android.jar: %s]" % android_jar)
+    # Los Java deben ser las versiones nuevas (no los viejos).
+    if not os.path.isfile(JAVA_SUBLOGO):
+        fail("no esta %s (descargar el SubLogo.java ACTUALIZADO "
+             "7 dic)" % JAVA_SUBLOGO)
+    s = read(JAVA_SUBLOGO)
+    for need in ("bakedLogoExists", "imageExists",
+                 "bakedLogoNames", "graphics/logos"):
+        if need not in s:
+            fail("%s no trae %s: es el SubLogo VIEJO (sin el "
+                 "chequeo de assets). Descargar el actualizado."
+                 % (JAVA_SUBLOGO, need))
+    if re.search(r"^\s*import\s+android\.", s, re.M):
+        fail("SubLogo.java importa android.* (debe compilar con "
+             "javac solo, sin android.jar)")
+    print("  OK [SubLogo.java actualizado: bakedLogoExists + "
+          "imageExists, sin imports android]")
+    if not os.path.isfile(JAVA_PICKER):
+        fail("no esta %s (descargar SubLogoPicker.java)"
+             % JAVA_PICKER)
+    s = read(JAVA_PICKER)
+    for need in ("addRow", "writeMap", "listOptions", "selected",
+                 "Elige el sub-logo", "sublogos.txt",
+                 "/sdcard/addcars/sublogos.txt",
+                 "processExternal", "processLogo", "isBlankPng",
+                 ".antes_sublogo"):
+        if need not in s:
+            fail("%s no trae %s" % (JAVA_PICKER, need))
+    print("  OK [SubLogoPicker.java: addRow + writeMap + "
+          "listOptions + selected + procesado (processExternal / "
+          "processLogo / isBlankPng)]")
+    # La base del sub-logo debe estar instalada (mapa horneado
+    # con los 14 valores y los 14 PNG horneados).
+    if not os.path.isfile(MAP_PATH):
+        fail("no esta %s: la base del sub-logo no esta instalada. "
+             "Corre primero: python3 trabajo/instalar_sublogo.txt"
+             % MAP_PATH)
+    mapa = read(MAP_PATH)
+    faltan = []
+    for nombre in HORNEADOS:
+        if (nombre + ".png") not in mapa and \
+                ("=" + nombre + "\n") not in mapa and \
+                ("=" + nombre) not in mapa:
+            faltan.append(nombre)
+    if faltan:
+        fail("el mapa horneado no trae estos sub-logos: %s "
+             "(corre instalar_sublogo.txt)" % ", ".join(faltan))
+    faltan_png = []
+    for nombre in HORNEADOS:
+        p = os.path.join(LOGOS_DIR, nombre + ".png")
+        if not (os.path.isfile(p) and os.path.getsize(p) > 0):
+            faltan_png.append(p)
+    if faltan_png:
+        fail("faltan PNG horneados: %s" % ", ".join(faltan_png))
+    print("  OK [mapa horneado con los 14 sub-logos + 14 PNG]")
+
+
+def instalar_clases():
+    print("== Compilar e instalar SubLogo + SubLogoPicker ==")
+    home = os.path.expanduser("~")
+    android_jar = os.path.join(
+        home, "Android/platforms/android-34/android.jar")
+    os.makedirs("java/src/com/mod", exist_ok=True)
+    shutil.copy2(JAVA_SUBLOGO, "java/src/com/mod/SubLogo.java")
+    shutil.copy2(JAVA_PICKER, "java/src/com/mod/SubLogoPicker.java")
+    # Stub de CarForm SOLO para compilar (label + toast). NO se
+    # instala: el CarForm real ya esta en smali_classes5.
+    os.makedirs("java/stub/com/mod", exist_ok=True)
+    stub_cf = os.path.join("java/stub/com/mod", "CarForm.java")
+    with open(stub_cf, "w", encoding="utf-8") as f:
+        f.write(STUB_CARFORM)
+    # Limpiar intermedios viejos de estas clases (y del stub).
+    for viejo in glob.glob("java/out/com/mod/SubLogo*.class"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/out/com/mod/SubLogoPicker*.class"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/out/com/mod/CarForm.class"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/smali/com/mod/SubLogo*.smali"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/smali/com/mod/SubLogoPicker*.smali"):
+        os.remove(viejo)
+    for viejo in glob.glob("java/smali/com/mod/CarForm.smali"):
+        os.remove(viejo)
+    # SubLogo.java: SOLO java.* + reflexion -> javac solo, sin -cp.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-d", "java/out", "java/src/com/mod/SubLogo.java"],
+        "javac SubLogo")
+    # SubLogoPicker.java: usa android.* -> con android.jar + stub.
+    run(["javac", "--release", "8", "-encoding", "UTF-8",
+         "-cp", android_jar,
+         "-d", "java/out", "java/src/com/mod/SubLogoPicker.java",
+         stub_cf], "javac SubLogoPicker")
+    clases = sorted(set(
+        glob.glob("java/out/com/mod/SubLogo*.class")
+        + glob.glob("java/out/com/mod/SubLogoPicker*.class")))
+    print("  clases:", len(clases),
+          [os.path.basename(c) for c in clases])
+    if not any(os.path.basename(c) == "SubLogo.class"
+               for c in clases):
+        fail("javac no produjo SubLogo.class")
+    if not any(os.path.basename(c) == "SubLogoPicker.class"
+               for c in clases):
+        fail("javac no produjo SubLogoPicker.class")
+    os.makedirs("java/dex", exist_ok=True)
+    run([os.path.join(home, "Android/build-tools/34.0.0/d8"),
+         "--release", "--output", "java/dex"] + clases, "d8")
+    run(["baksmali", "d", "java/dex/classes.dex", "-o", "java/smali"],
+        "baksmali")
+    smalis = sorted(set(
+        glob.glob("java/smali/com/mod/SubLogo*.smali")
+        + glob.glob("java/smali/com/mod/SubLogoPicker*.smali")))
+    if not smalis:
+        fail("baksmali no produjo SubLogo*.smali ni "
+             "SubLogoPicker*.smali")
+    if not any(os.path.basename(s) == "SubLogo.smali"
+               for s in smalis):
+        fail("baksmali no produjo SubLogo.smali")
+    if not any(os.path.basename(s) == "SubLogoPicker.smali"
+               for s in smalis):
+        fail("baksmali no produjo SubLogoPicker.smali")
+    s_sub = read(os.path.join("java/smali/com/mod", "SubLogo.smali"))
+    for need in ("imageFor(Ljava/lang/Object;Ljava/lang/String;)",
+                 ".class public Lcom/mod/SubLogo;",
+                 "bakedLogoExists", "imageExists",
+                 "sublogos.txt", "/sdcard/addcars/sublogos.txt"):
+        if need not in s_sub:
+            fail("SubLogo.smali no trae %s" % need)
+    if "Landroid/" in s_sub:
+        fail("SubLogo.smali trae referencias android.* (el Java "
+             "deberia compilar sin android.jar)")
+    s_pick = read(os.path.join("java/smali/com/mod",
+                               "SubLogoPicker.smali"))
+    for need in ("addRow(Landroid/app/Activity;",
+                 "writeMap(Ljava/lang/String;Ljava/lang/String;)",
+                 "listOptions(Landroid/app/Activity;)",
+                 "selected:Ljava/lang/String;",
+                 ".class public Lcom/mod/SubLogoPicker;",
+                 "Elige el sub-logo",
+                 "processExternal",
+                 "isBlankPng",
+                 "processLogo"):
+        if need not in s_pick:
+            fail("SubLogoPicker.smali no trae %s" % need)
+    print("  OK [smali: SubLogo (imageFor + assets) y "
+          "SubLogoPicker (addRow + writeMap + listOptions), "
+          "%d clases]" % len(smalis))
+    os.makedirs(CLASES5_MOD, exist_ok=True)
+    for sm in smalis:
+        dst = os.path.join(CLASES5_MOD, os.path.basename(sm))
+        if os.path.exists(dst):
+            viejo = read(dst)
+            nuevo = read(sm)
+            if viejo == nuevo:
+                print("  ya instalado e identico:", dst)
+                continue
+            backup(dst, BAK)
+        shutil.copy2(sm, dst)
+        print("  instalado:", dst)
+    # Quitar del instalado los SubLogoPicker*.smali que esta
+    # version YA NO PRODUCE (por si una anterior tenia inner).
+    producidos = {os.path.basename(s) for s in smalis}
+    for viejo in sorted(glob.glob(os.path.join(
+            CLASES5_MOD, "SubLogoPicker*.smali"))):
+        if os.path.basename(viejo) not in producidos:
+            backup(viejo, BAK)
+            os.remove(viejo)
+            print("  quitado (ya no se produce):", viejo)
+
+
+def estado(carform, carcreator):
+    """Mira lo INSTALADO: clases y parches."""
+    clase_sub = False
+    p = os.path.join(CLASES5_MOD, "SubLogo.smali")
+    if os.path.exists(p):
+        s = read(p)
+        clase_sub = (".class public Lcom/mod/SubLogo;" in s
+                     and "bakedLogoExists" in s
+                     and "imageExists" in s)
+    clase_pick = False
+    p = os.path.join(CLASES5_MOD, "SubLogoPicker.smali")
+    if os.path.exists(p):
+        s = read(p)
+        clase_pick = (".class public Lcom/mod/SubLogoPicker;" in s
+                      and "addRow(Landroid/app/Activity;" in s
+                      and "writeMap(Ljava/lang/String;" in s
+                      # El picker CON procesado trae isBlankPng;
+                      # el viejo (sin procesado) no lo trae y se
+                      # reinstala al re-correr este instalador.
+                      and "isBlankPng" in s)
+    parche_form = ADDROW in read(carform) if os.path.exists(carform) \
+        else False
+    # El parche de CarCreator solo cuenta si es el hook FIJO
+    # (invoke-static/range). El roto (invoke-static {p3, v23})
+    # cuenta como NO instalado para que se repare al re-correr.
+    parche_create = False
+    if os.path.exists(carcreator):
+        s = read(carcreator)
+        parche_create = any("invoke-static/range" in l and WRITEMAP in l
+                            for l in s.splitlines())
+    return clase_sub, clase_pick, parche_form, parche_create
+
+
+def main():
+    carform = localizar(os.path.join("com/mod", "CarForm.smali"))
+    carcreator = localizar(os.path.join("com/mod", "CarCreator.smali"))
+    print("CarForm: %s" % carform)
+    print("CarCreator: %s" % carcreator)
+    pre_vuelo_general()
+    pre_vuelo_processlogo(carform)
+    info_form = pre_vuelo_carform(carform)
+    info_create = pre_vuelo_carcreator(carcreator)
+    clase_sub, clase_pick, parche_form, parche_create = estado(
+        carform, carcreator)
+    print("Estado instalado: SubLogo=%s SubLogoPicker=%s "
+          "parcheCarForm=%s parcheCarCreator=%s"
+          % (clase_sub, clase_pick, parche_form, parche_create))
+    if clase_sub and clase_pick and parche_form and parche_create:
+        print("LISTO. Marca: " + MARK + " (ya aplicada)")
+        print("  (no se recompilo ni reinstalo nada)")
+        return
+    if not (clase_sub and clase_pick):
+        instalar_clases()
+    if info_form is not None:
+        parchear_carform(info_form)
+    if info_create is not None:
+        parchear_carcreator(info_create)
+    # Verificacion final sobre lo INSTALADO.
+    clase_sub2, clase_pick2, parche_form2, parche_create2 = estado(
+        carform, carcreator)
+    if not clase_sub2:
+        fail("verificacion final: SubLogo.smali (actualizado) no "
+             "quedo instalado")
+    if not clase_pick2:
+        fail("verificacion final: SubLogoPicker.smali no quedo "
+             "instalado")
+    if not parche_form2:
+        fail("verificacion final: addRow no quedo en CarForm.show()")
+    if not parche_create2:
+        fail("verificacion final: writeMap no quedo en "
+             "CarCreator.create")
+    print("LISTO. Marca: " + MARK)
+    print("  Siguiente: bash trabajo/construir-totalfix.txt "
+          "&& adb install -r Drag_racing_totalfix.apk")
+
+
+if __name__ == "__main__":
+    main()

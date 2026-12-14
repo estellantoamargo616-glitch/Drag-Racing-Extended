@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DIAGNOSTICAR NIVEL 1 (5 dic).
+Autos creados/horneados ANTES del fix de lienzo aparecen en nivel 1 y
+al mover los sliders (marchas del tuner) siguen igual: el Puma
+GTE_1600s SI funciona, los Pronello (Huayra_Ford/_A, Huayra_Spyder/_A)
+NO, el Tramontana R (creado, 720 hp) TAMPOCO, y algunos horneados
+tambien. Un Tramontana de 720 hp en nivel 1 es absurdo.
+
+Que se sabe del nivel:
+- El nivel NO esta guardado en el registro: lo calcula en vivo
+  Car.getCarLevel() (hay tambien getStockCarLevel() sin mejoras y el
+  estatico getCarLevelMaxPrice(nivel)). Se llama DESPUES de
+  setUpgrades(niveles), asi que incluye las mejoras. La formula
+  exacta vive en Car.smali, que no esta en las referencias (solo se
+  sabe que el nivel sale del rendimiento: potencia de la curva,
+  peso, marchas y diametro de rueda).
+- Por eso el diagnostico es comparar registros: el GTE_1600s (que
+  SI funciona) contra los rotos. El campo que salga distinto es el
+  culpable. Sospechosos, en orden:
+  1. CURVA rota: maxY en 0 o muy bajo (precedente: el Silver Race
+     se horneo con maxY 38 en vez de 380 hp, factor 10). Con la
+     curva en 0 la potencia efectiva es 0, el nivel es 1 y ni
+     mejoras ni sliders de marchas lo levantan (0 x 1.5 sigue 0).
+  2. PESO absurdo (ints[8]): si es enorme, potencia/peso ~ 0.
+  3. RUEDA: wheelD (fO+8) en 0 o diminuto -> velocidad maxima ~ 0
+     (la fisica usa el diametro de rueda); tires (fO+4) en 0 ->
+     sin agarre, no arranca.
+  4. MARCHAS rotas: n=0, alguna en 0, o todas iguales.
+  5. CLASE (ints[6]) o TRACCION (ints[7]) raras (menos probable).
+
+Uso (desde la carpeta del proyecto):
+  python3 trabajo/diagnosticar_nivel1.txt [filtro]
+Sin filtro vuelca TODOS los autos de cars.bin (horneados) y de
+/sdcard/addcars/cars_extra.bin (creados), marca los sospechosos y
+compara en detalle GTE_1600s vs Huayra_* vs _R_ vs XTR.
+Con filtro (p.ej. "huayra") solo muestra los que coinciden.
+"""
+import struct, subprocess, os, sys
+
+PROYECTO = os.getcwd()
+CARSBIN = os.path.join(PROYECTO, "dec_totalfix/assets/cars.bin")
+EXTRA_TMP = "/tmp/cars_extra_nivel1.bin"
+FOCOS = ["GTE_1600s", "Huayra_Ford", "Huayra_Ford_A", "Huayra_Spyder",
+         "Huayra_Spyder_A", "_R_", "XTR", "05_RR", "GT_1966", "GTB_S2",
+         "GT_Red", "GT_Cabrio"]
+
+def utf(d, o):
+    ln = (d[o] << 8) | d[o + 1]
+    a = o + 2
+    return d[a:a + ln].decode('utf-16le', 'replace'), a + ln
+
+def parse_rec(d, o):
+    """Devuelve dict con todos los campos del registro que empieza en o,
+    y el offset donde termina. None si no se puede parsear."""
+    try:
+        st = o
+        name, o = utf(d, o)
+        desc, o = utf(d, o)
+        descEnd = o
+        ints = [struct.unpack_from('<i', d, descEnd + 4 * i)[0] for i in range(10)]
+        nO = descEnd + 40
+        n = struct.unpack_from('<i', d, nO)[0]
+        if n < 0 or n > 20:
+            return None, None
+        gears = [struct.unpack_from('<f', d, nO + 4 + 4 * i)[0] for i in range(n)]
+        mO = nO + 4 + 4 * n
+        m = struct.unpack_from('<i', d, mO)[0]
+        if m < 0 or m > 200:
+            return None, None
+        cO = mO + 4
+        curve = [(struct.unpack_from('<i', d, cO + 8 * i)[0],
+                  struct.unpack_from('<i', d, cO + 8 * i + 4)[0]) for i in range(m)]
+        fO = cO + 8 * m
+        f = [struct.unpack_from('<f', d, fO + 4 * i)[0] for i in range(12)]
+        d2y = struct.unpack_from('<f', d, fO + 48)[0]
+        d3x = struct.unpack_from('<f', d, fO + 52)[0]
+        d3y = struct.unpack_from('<f', d, fO + 56)[0]
+        tint = [struct.unpack_from('<f', d, fO + 75)[0],
+                struct.unpack_from('<f', d, fO + 79)[0],
+                struct.unpack_from('<f', d, fO + 83)[0]]
+        logoO = fO + 111
+        logo, o2 = utf(d, logoO)
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        nitroX, nitroY = struct.unpack_from('<ii', d, o2)
+        o2 += 20
+        _, o2 = utf(d, o2)
+        _, o2 = utf(d, o2)
+        o2 += 8
+        sound = [struct.unpack_from('<i', d, o2 + 4 * i)[0] for i in range(7)]
+        end = o2 + 28 + 1 + 4
+        ys = [y for _, y in curve]
+        maxY = max(ys) if ys else 0
+        return {
+            "st": st, "end": end, "name": name, "desc": desc,
+            "ints": ints, "price": ints[0], "star": ints[2],
+            "tokens": ints[4], "clase": ints[6], "trac": ints[7],
+            "peso": ints[8], "gears": gears, "m": m, "curve": curve,
+            "maxY": maxY, "f": f, "d2y": d2y, "d3x": d3x, "d3y": d3y,
+            "tint": tint, "logo": logo, "nitro": (nitroX, nitroY),
+            "sound": sound,
+        }, end
+    except Exception:
+        return None, None
+
+def banderas(r):
+    b = []
+    if r["m"] == 0 or r["maxY"] == 0:
+        b.append("CURVA EN CERO")
+    elif r["maxY"] < 30:
+        b.append(f"curva bajisima maxY={r['maxY']}")
+    if r["peso"] <= 0 or r["peso"] > 10000:
+        b.append(f"peso absurdo {r['peso']}")
+    if r["f"][2] <= 0 or r["f"][2] > 200:
+        b.append(f"wheelD sospechoso {r['f'][2]:.2f}")
+    if r["f"][1] <= 0:
+        b.append(f"tires en 0 ({r['f'][1]:.2f})")
+    if len(r["gears"]) < 1 or any(g <= 0 for g in r["gears"]):
+        b.append("marchas rotas")
+    if len(set(round(g, 4) for g in r["gears"])) == 1 and len(r["gears"]) > 1:
+        b.append("marchas todas iguales")
+    if r["clase"] not in (0, 1, 2, 3, 5):
+        b.append(f"clase rara {r['clase']}")
+    return b
+
+def volcar(path, hdr_off, rec_off, titulo, filtro):
+    d = open(path, "rb").read()
+    n = struct.unpack_from('<i', d, hdr_off)[0]
+    print(f"\n== {titulo}: {len(d)} B, {n} autos ==")
+    o = rec_off
+    regs = []
+    for i in range(n):
+        r, fin = parse_rec(d, o)
+        if r is None:
+            print(f"  [{i}] ERROR parseando en offset {o}")
+            break
+        r["idx"] = i
+        regs.append(r)
+        o = fin
+    print(f"  {'idx':>3}  {'nombre':<18} {'maxY':>5} {'peso':>5} {'hp/kg':>6} "
+          f"{'march':>5} {'wheelD':>7} {'tires':>6} {'clase':>5} {'trac':>4}  BANDERAS")
+    for r in regs:
+        if filtro and filtro.lower() not in r["name"].lower():
+            continue
+        b = banderas(r)
+        hpkg = (r["maxY"] / r["peso"]) if r["peso"] else 0
+        print(f"  {r['idx']:3d}  {r['name']:<18} {r['maxY']:5d} {r['peso']:5d} "
+              f"{hpkg:6.3f} {len(r['gears']):5d} {r['f'][2]:7.2f} {r['f'][1]:6.2f} "
+              f"{r['clase']:5d} {r['trac']:4d}  {'; '.join(b) if b else ''}")
+    sos = [r for r in regs if banderas(r)]
+    print(f"  -> sospechosos en {titulo}: "
+          f"{', '.join(r['name'] for r in sos) if sos else 'ninguno'}")
+    return regs
+
+def detalle(r):
+    print(f"\n--- {r['name']} (idx {r.get('idx', '?')}) ---")
+    print(f"  precio={r['price']} estrella(ints[2])={r['star']} tokens={r['tokens']} "
+          f"clase={r['clase']} traccion={r['trac']} peso={r['peso']} kg")
+    print(f"  marchas ({len(r['gears'])}): "
+          + ", ".join(f"{g:.4f}" for g in r["gears"]))
+    print(f"  curva ({r['m']} pts, maxY={r['maxY']}, hp/kg={r['maxY']/r['peso'] if r['peso'] else 0:.3f}):")
+    print("    " + ", ".join(f"({x},{y})" for x, y in r["curve"]))
+    print("  fO floats: " + ", ".join(f"f[{i}]={v:.2f}" for i, v in enumerate(r["f"])))
+    print(f"    (f[1]=tires, f[2]=wheelD, f[5..8]=pos ruedas, f[9..11]=pos discos)")
+    print(f"  d2y={r['d2y']:.2f} d3=({r['d3x']:.2f},{r['d3y']:.2f}) "
+          f"tinte={[f'{t:.2f}' for t in r['tint']]} logo={r['logo']!r} "
+          f"nitro={r['nitro']} sonido={r['sound']}")
+    b = banderas(r)
+    print(f"  BANDERAS: {'; '.join(b) if b else 'ninguna'}")
+
+filtro = sys.argv[1] if len(sys.argv) > 1 else None
+
+d_base = open(CARSBIN, "rb").read()
+print(f"cars.bin: {len(d_base)} B")
+regs_base = volcar(CARSBIN, 8, 12, "cars.bin (horneados)", filtro)
+
+try:
+    r = subprocess.run(["adb", "pull", "/sdcard/addcars/cars_extra.bin", EXTRA_TMP],
+                       capture_output=True, text=True)
+except FileNotFoundError:
+    r = None
+regs_extra = []
+if r is not None and r.returncode == 0 and os.path.exists(EXTRA_TMP):
+    regs_extra = volcar(EXTRA_TMP, 0, 4, "cars_extra.bin (creados, telefono)", filtro)
+else:
+    print("\n== cars_extra.bin: no se pudo bajar del telefono ==")
+    if r is not None:
+        print(r.stdout, r.stderr)
+
+todos = regs_base + regs_extra
+print("\n== COMPARACION EN DETALLE (control que SI funciona vs rotos) ==")
+for nombre in FOCOS:
+    for rr in todos:
+        if rr["name"] == nombre and (not filtro or filtro.lower() in nombre.lower()):
+            detalle(rr)
+print("\nListo. Si un auto roto tiene maxY en 0 o muy bajo frente al GTE_1600s,")
+print("el culpable es la curva; si el peso o wheelD salen absurdos, es eso.")
+print("Pega la salida completa para armar el fix por auto.")
