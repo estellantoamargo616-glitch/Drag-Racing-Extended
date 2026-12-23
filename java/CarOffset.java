@@ -37,9 +37,24 @@ public class CarOffset {
         Map<String, int[]> m = new LinkedHashMap<String, int[]>();
         if (true) {
             try {
+                // interno horneado primero
+                try {
+                    BufferedReader ri = new BufferedReader(new java.io.InputStreamReader(openAsset("car_offsets.txt")));
+                    String li;
+                    while ((li = ri.readLine()) != null) {
+                        li = li.trim();
+                        if (li.length() == 0 || li.startsWith("#")) continue;
+                        int eqi = li.indexOf('=');
+                        if (eqi <= 0) continue;
+                        String[] pi = li.substring(eqi + 1).split(",");
+                        if (pi.length < 2) continue;
+                        try { m.put(li.substring(0, eqi).trim(), new int[]{Integer.parseInt(pi[0].trim()), Integer.parseInt(pi[1].trim())}); } catch (NumberFormatException e) {}
+                    }
+                    ri.close();
+                } catch (Throwable t) {}
                 BufferedReader r = f.exists()
                     ? new BufferedReader(new FileReader(f))
-                    : new BufferedReader(new java.io.InputStreamReader(openAsset("car_offsets.txt")));
+                    : new BufferedReader(new java.io.StringReader(""));
                 String line;
                 while ((line = r.readLine()) != null) {
                     line = line.trim();
