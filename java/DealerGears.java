@@ -527,7 +527,7 @@ public class DealerGears {
     // 4 dic: 128 tras hornear los 9 Pronello + Puma (119-127).
     // 4 dic: 129 tras hornear Regera (indice 128: LA PRUEBA del
     // limite del byte con signo; tipo 129 ya dio Index -127).
-    public static final int BASE_COUNT = 110;
+    public static final int BASE_COUNT = 125;
 
     // Tipo posicional de un generado (BASE_COUNT + índice en cars_extra.bin).
     // -1 si no es generado.
@@ -668,6 +668,23 @@ public class DealerGears {
     // en cars_extra.bin. Actualizar aqui cada vez que se hornee uno.
     private static final java.util.Set<String> BAKED_GENERATED =
         new java.util.HashSet<String>();
+    static {
+        BAKED_GENERATED.add("Bolide");
+        BAKED_GENERATED.add("Chiron");
+        BAKED_GENERATED.add("Chiron_SS_300");
+        BAKED_GENERATED.add("EB110");
+        BAKED_GENERATED.add("EB110_GT");
+        BAKED_GENERATED.add("EB118");
+        BAKED_GENERATED.add("Galibier_16C");
+        BAKED_GENERATED.add("La_Voiture_Noire");
+        BAKED_GENERATED.add("Type_32_Tank");
+        BAKED_GENERATED.add("Type_35B");
+        BAKED_GENERATED.add("Type_57G_Tank");
+        BAKED_GENERATED.add("Type_57SC_Atlantic");
+        BAKED_GENERATED.add("Type_57SC_Atlantic_La_Voiture_Noire");
+        BAKED_GENERATED.add("Veyron_GS_LOr_Blanc");
+        BAKED_GENERATED.add("W16_Mistral");
+    }
 
     /** Actualiza el texto del botón PROBAR/MEJORAS según el auto seleccionado:
      *  "MEJORAS" si es generado (horneado o no), "PROBAR" si es original.
